@@ -133,6 +133,14 @@ first update. CUDA 1/64/512 graphs: 816/819/839 µs vs PyG 950/941/957.
 CPU 64 graphs: 1075 vs 1319 µs. CPU single graph inference remains slower
 (205 vs 156 µs). Check repeated shapes, trainable edges and regression suite.
 
+### Training correctness
+
+Torch Keras builds a ParameterDict keyed by variable path. Repeated dense names
+in update networks silently reduced a two-step recurrent GraphNetMPNN_MLP from
+42 trainable variables to 7 optimizer parameters. Scoped update and stage
+names restore 42/42 (56/56 for independent cores). Check Adam state for every
+trainable variable; older Torch state dicts may lack the missing parameters.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative

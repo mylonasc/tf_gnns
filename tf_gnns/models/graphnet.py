@@ -16,6 +16,12 @@ from tf_gnns.lib.gt_ops import _assign_add_tensor_dict
 import keras
 
 
+def _scoped_functions(scope, factory, *args, **kwargs):
+    """Keep same-named MLPs in separate encoder/core/decoder parameter paths."""
+    with keras.name_scope(scope):
+        return factory(*args, **kwargs)
+
+
 class GNCellMLP(keras.layers.Layer):
     """Single GraphNet processing block implemented with MLPs.
 
@@ -163,7 +169,8 @@ class GraphNetMLP(keras.layers.Layer):
 
         if global_input_size is None:
             self.g_enc_determ = GraphNet(
-                **make_graph_to_graph_and_global_functions(
+                **_scoped_functions(
+                    "encoder", make_graph_to_graph_and_global_functions,
                     self.gi_units,
                     node_or_core_input_size=node_input_size,
                     node_or_core_output_size=self.core,
@@ -175,7 +182,8 @@ class GraphNetMLP(keras.layers.Layer):
             )
         else:
             self.g_enc_determ = GraphNet(
-                **make_graph_indep_graphnet_functions(
+                **_scoped_functions(
+                    "encoder", make_graph_indep_graphnet_functions,
                     self.gi_units,
                     node_or_core_input_size=node_input_size,
                     node_or_core_output_size=self.core,
@@ -189,7 +197,8 @@ class GraphNetMLP(keras.layers.Layer):
         for c_ in range(self.core_steps):
             if (c_ == 0) or ((not self._is_recurrent) and c_ > 0):
                 g = GraphNet(
-                    **make_full_graphnet_functions(
+                    **_scoped_functions(
+                        f"core_{c_}", make_full_graphnet_functions,
                         self.core_units, node_or_core_input_size=self.core
                     )
                 )
@@ -199,7 +208,8 @@ class GraphNetMLP(keras.layers.Layer):
             )  # if it is recurrent, it's multiple times the same network.
 
         self.g_dec_determ = GraphNet(
-            **make_graph_indep_graphnet_functions(
+            **_scoped_functions(
+                "decoder", make_graph_indep_graphnet_functions,
                 self.core_units,
                 node_or_core_input_size=self.core,
                 node_or_core_output_size=self.node_output_size,
@@ -424,7 +434,8 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         if self.node_output_size is None:
             self.node_output_size = node_input_size
         self.g_enc_determ = GraphNet(
-            **make_graph_indep_graphnet_functions(
+            **_scoped_functions(
+                "encoder", make_graph_indep_graphnet_functions,
                 self.gi_units,
                 node_or_core_input_size=node_input_size,
                 node_or_core_output_size=self.core,
@@ -451,14 +462,17 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         }
         for c_ in range(self.core_steps):
             if (c_ == 0) or ((not self._is_recurrent) and c_ > 0):
-                g = GraphNet(**make_mlp_graphnet_functions(self.core_units, **core_params))
+                g = GraphNet(**_scoped_functions(
+                    f"core_{c_}", make_mlp_graphnet_functions, self.core_units, **core_params
+                ))
 
             g_core_determ_list.append(
                 g
             )  # if it is recurrent, it's multiple times the same network.
 
         self.g_dec_determ = GraphNet(
-            **make_graph_indep_graphnet_functions(
+            **_scoped_functions(
+                "decoder", make_graph_indep_graphnet_functions,
                 self.core_units,
                 node_or_core_input_size=self.core,
                 node_or_core_output_size=self.node_output_size,

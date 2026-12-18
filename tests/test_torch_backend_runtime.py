@@ -54,6 +54,25 @@ def test_torch_backend_graphtuple_to_tensor_dict_is_backend_tensors():
         assert backend_ops.is_tensor(value), f"{key} is not a backend tensor"
 
 
+@pytest.mark.parametrize("recurrent", [False, True])
+def test_mpnn_optimizer_sees_all_parameters(recurrent):
+    import torch
+
+    from tf_gnns.models.graphnet import GraphNetMPNN_MLP
+
+    td, _ = _make_td(with_global=False)
+    model = GraphNetMPNN_MLP(units=8, core_steps=2, recurrent=recurrent)
+    out = model(td)
+    assert {id(p) for p in model.parameters()} == {
+        id(v.value) for v in model.trainable_variables
+    }
+    optimizer = torch.optim.Adam(model.parameters())
+    (out["nodes"].sum() + out["edges"].sum()).backward()
+    optimizer.step()
+    for v in model.trainable_variables:
+        assert v.value in optimizer.state, v.path
+
+
 def test_factory_mlp_uses_live_parameters_and_honors_hooks():
     import torch
 

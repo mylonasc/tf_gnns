@@ -937,6 +937,14 @@ def make_mlp(units, input_tensor_list, output_shape, activation="relu", **kwargs
     This naming is used from the evaluation method (self.graph_tuple_eval). This is less error prone to trying to
     keep a specific ordering for the inputs.
     """
+    # The Torch backend registers parameters by Keras variable path. Reusing
+    # dense_0, dense_1, ... across updates otherwise silently loses parameters.
+    scope = kwargs.get("model_name", "mlp").replace("/", "-")
+    with keras.name_scope(scope):
+        return _build_mlp(units, input_tensor_list, output_shape, activation, **kwargs)
+
+
+def _build_mlp(units, input_tensor_list, output_shape, activation, **kwargs):
     if len(input_tensor_list) > 1:
         edge_function_input = keras.layers.concatenate(input_tensor_list, axis=1)
     else:
