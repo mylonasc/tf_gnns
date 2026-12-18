@@ -154,6 +154,15 @@ trainable variable; older Torch state dicts may lack the missing parameters.
 - No custom kernel proposed. Remaining work before merge review: multi-shape
   compiled workloads, global/composite update timings, and small-graph latency.
 
+### Global and composite baseline
+
+`KERAS_BACKEND=torch python -m benchmarks.torch_globals --steps 4`, RTX 4090:
+64 nodes, 32 channels: global mean 1259 vs 214 µs; mean_max_min_sum 2599 vs
+343 µs. CPU `--steps 3`: 762 vs 120 and 1502 vs 194 µs. Tensor-valued
+`n_graphs` misses the native path. Four-way pooling repeats bounds checking
+four times, computes sums twice and produces infinite extrema for isolated
+receivers. MPNN and full GraphNet stacks also ignore the requested core reducer.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative
