@@ -14,6 +14,7 @@ from __future__ import annotations
 import keras
 
 from .. import backend_ops
+from ._compile import compile_graph_call
 
 
 def _ensure_tensor(x, dtype=None):
@@ -178,6 +179,7 @@ class SparseGCNConv(keras.layers.Layer):
         scaled = gathered * keras.ops.expand_dims(norm_w, axis=-1)
         return keras.ops.segment_sum(scaled, row, num_nodes)
 
+    @compile_graph_call
     def call(self, d, training=False):
         out_nodes = None
         if backend_ops.active_backend() == "torch":
@@ -266,8 +268,7 @@ class SparseGCN(keras.layers.Layer):
         layernorm: Whether each ``SparseGCNConv`` applies LayerNormalization to
             node features after message/root aggregation and before activation.
             Must not be enabled at the same time as ``batchnorm``.
-        jit_compile: Flag forwarded to ``SparseGCNConv`` for backend-specific
-            compiled execution behavior.
+        jit_compile: Compile the entire Torch stack after the first eager call.
         residual: If ``True``, add residual node skip-connections between
             hidden layers when feature dimensions match. Residual links are not
             applied on the final layer.
@@ -317,6 +318,7 @@ class SparseGCN(keras.layers.Layer):
             raise ValueError("hidden_units must contain at least one layer width")
 
         self.dropout = keras.layers.Dropout(dropout_rate)
+        self.jit_compile = bool(jit_compile)
         self.feature_dtype = feature_dtype
         self.index_dtype = index_dtype
         self.batchnorm = bool(batchnorm)
@@ -341,7 +343,6 @@ class SparseGCN(keras.layers.Layer):
                     normalize=normalize,
                     batchnorm=self.batchnorm,
                     layernorm=self.layernorm,
-                    jit_compile=jit_compile,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
                     name=f"sparse_gcn_conv_{i}",
@@ -359,6 +360,7 @@ class SparseGCN(keras.layers.Layer):
             else:
                 self.residual_projections.append(None)
 
+    @compile_graph_call
     def call(self, d, training=False):
         """Apply stacked sparse graph convolutions.
 
@@ -469,8 +471,7 @@ class GCNv2(keras.layers.Layer):
             input_dropout_rate: Dropout probability applied once on input node
                 features before the first hidden layer.
             dropout_rate: Dropout probability applied after each hidden layer.
-            jit_compile: Backend hint for compiled execution in lower-level
-                ops where supported.
+            jit_compile: Compile the Torch stack after the first eager call.
             feature_dtype: Optional floating-point dtype used for feature
                 computations and trainable weights.
             index_dtype: Optional integer dtype used for graph indices.
@@ -499,6 +500,7 @@ class GCNv2(keras.layers.Layer):
         if int(num_layers) < 1:
             raise ValueError("num_layers must be >= 1")
         self.use_shortcut = use_shortcut
+        self.jit_compile = bool(jit_compile)
         self.hidden_units = int(hidden_units)
         self.output_units = int(output_units)
         self.num_layers = int(num_layers)
@@ -520,7 +522,6 @@ class GCNv2(keras.layers.Layer):
                     use_root_transform=False,
                     batchnorm=batchnorm,
                     layernorm=layernorm,
-                    jit_compile=jit_compile,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
                     name=f"gcnv2_conv_{i}",
@@ -545,6 +546,7 @@ class GCNv2(keras.layers.Layer):
             name="gcnv2_head",
         )
 
+    @compile_graph_call
     def call(self, d, training=False):
         out = d.copy()
         out["nodes"] = self.input_dropout(out["nodes"], training=training)

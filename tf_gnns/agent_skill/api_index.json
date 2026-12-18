@@ -16,7 +16,7 @@
       "name": "GCNv2",
       "returns": "",
       "signature": "GCNv2(hidden_units, output_units, num_layers=3, add_self_loops=True, normalize=True, residual=True, residual_projection=True, batchnorm=True, layernorm=False, input_dropout_rate=0.0, dropout_rate=0.0, jit_compile=False, feature_dtype=None, index_dtype=None, use_shortcut=True, use_bias=True, **kwargs)",
-      "source": "tf_gnns/models/gcn.py:402",
+      "source": "tf_gnns/models/gcn.py:404",
       "summary": "High-level GCN stack matching tunedGNN's OGB-Arxiv recipe.",
       "topic": "gcn"
     },
@@ -26,7 +26,7 @@
       "name": "GNCellMLP",
       "returns": "",
       "signature": "GNCellMLP(gn_mlp_units, core_size=None, node_output_size=None, edge_output_size=None, global_output_size=None, aggregation_function='mean', *args, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:25",
+      "source": "tf_gnns/models/graphnet.py:26",
       "summary": "Single GraphNet processing block implemented with MLPs.",
       "topic": "graphnets"
     },
@@ -46,7 +46,7 @@
       "name": "GraphIndep",
       "returns": "",
       "signature": "GraphIndep(units_out, gn_mlp_units=[], node_output_size=None, edge_output_size=None, global_output_size=None, activation='relu', *args, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:278",
+      "source": "tf_gnns/models/graphnet.py:286",
       "summary": "Graph-independent block with optional global input handling.",
       "topic": "graphnets"
     },
@@ -65,8 +65,8 @@
       "import": "from tf_gnns.models.graphnet import GraphNetMLP",
       "name": "GraphNetMLP",
       "returns": "",
-      "signature": "GraphNetMLP(units=32, core_units=None, core_size=None, gi_units=None, core_steps=1, edge_input_size=None, node_input_size=None, global_input_size=None, edge_output_size=None, node_output_size=None, global_output_size=None, recurrent=False, residual=True, aggregation_function='mean', *args, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:105",
+      "signature": "GraphNetMLP(units=32, core_units=None, core_size=None, gi_units=None, core_steps=1, edge_input_size=None, node_input_size=None, global_input_size=None, edge_output_size=None, node_output_size=None, global_output_size=None, recurrent=False, residual=True, aggregation_function='mean', *args, jit_compile=False, **kwargs)",
+      "source": "tf_gnns/models/graphnet.py:106",
       "summary": "Encode-process-decode GraphNet model implemented with MLPs.",
       "topic": "graphnets"
     },
@@ -75,8 +75,8 @@
       "import": "from tf_gnns.models.graphnet import GraphNetMPNN_MLP",
       "name": "GraphNetMPNN_MLP",
       "returns": "",
-      "signature": "GraphNetMPNN_MLP(units=32, core_units=None, core_size=None, gi_units=None, core_steps=1, edge_input_size=None, node_input_size=None, edge_output_size=None, node_output_size=None, recurrent=False, residual=True, aggregation_function='mean', *args, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:364",
+      "signature": "GraphNetMPNN_MLP(units=32, core_units=None, core_size=None, gi_units=None, core_steps=1, edge_input_size=None, node_input_size=None, edge_output_size=None, node_output_size=None, recurrent=False, residual=True, aggregation_function='mean', *args, jit_compile=False, **kwargs)",
+      "source": "tf_gnns/models/graphnet.py:372",
       "summary": "MLP-based MPNN without graph-level global state updates.",
       "topic": "graphnets"
     },
@@ -196,7 +196,7 @@
       "name": "SparseGCN",
       "returns": "A tensor-dict with updated ``nodes`` and preserved graph structure keys.",
       "signature": "SparseGCN(hidden_units, output_units=None, activation='relu', dropout_rate=0.0, add_self_loops=True, normalize=True, batchnorm=True, layernorm=False, jit_compile=False, residual=False, residual_projection=False, feature_dtype=None, index_dtype=None, use_root_transform=True, **kwargs)",
-      "source": "tf_gnns/models/gcn.py:208",
+      "source": "tf_gnns/models/gcn.py:210",
       "summary": "Multi-layer sparse GCN stack for node-level representations.",
       "topic": "gcn"
     },
@@ -206,7 +206,7 @@
       "name": "SparseGCNConv",
       "returns": "",
       "signature": "SparseGCNConv(units, activation=None, use_bias=True, add_self_loops=True, normalize=True, use_root_transform=True, batchnorm=True, layernorm=False, jit_compile=False, feature_dtype=None, index_dtype=None, **kwargs)",
-      "source": "tf_gnns/models/gcn.py:23",
+      "source": "tf_gnns/models/gcn.py:24",
       "summary": "Single sparse GCN convolution layer.",
       "topic": "gcn"
     }

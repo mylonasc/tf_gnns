@@ -70,6 +70,7 @@ jobs:
           tests/test_backend_ops.py
           tests/test_torch_backend_runtime.py
           tests/test_torch_gcn.py
+          tests/test_torch_compile.py
           tests/test_torch_segments.py
           tests/test_notebook_torch_backend_flow.py
 

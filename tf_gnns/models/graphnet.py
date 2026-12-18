@@ -14,6 +14,7 @@ from tf_gnns.graphnet_utils import GraphNet
 from tf_gnns.lib.gt_ops import _assign_add_tensor_dict
 
 import keras
+from ._compile import compile_graph_call
 
 
 def _scoped_functions(scope, factory, *args, **kwargs):
@@ -122,9 +123,11 @@ class GraphNetMLP(keras.layers.Layer):
         residual=True,
         aggregation_function="mean",
         *args,
+        jit_compile=False,
         **kwargs,
     ):
         super(GraphNetMLP, self).__init__(*args, **kwargs)
+        self.jit_compile = bool(jit_compile)
 
         self.aggregation_function = aggregation_function
 
@@ -257,6 +260,12 @@ class GraphNetMLP(keras.layers.Layer):
 
     def call(self, g_):
         """Evaluate the full encode-process-decode GraphNet pipeline."""
+        # Keep independent output heads outside AOTAutograd: unused decoder
+        # parameters must receive None, not materialized zero gradients.
+        return self.g_dec_determ.eval_tensor_dict(self._process(g_))
+
+    @compile_graph_call
+    def _process(self, g_):
         g_ = self.g_enc_determ.eval_tensor_dict(g_)
         for _gn in self.g_core_determ:
             go_ = _gn.eval_tensor_dict(g_)
@@ -271,7 +280,6 @@ class GraphNetMLP(keras.layers.Layer):
                 g_ = g_next
             else:
                 g_ = go_
-        g_ = self.g_dec_determ.eval_tensor_dict(g_)
         return g_
 
 
@@ -379,9 +387,11 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         residual=True,
         aggregation_function="mean",
         *args,
+        jit_compile=False,
         **kwargs,
     ):
         super(GraphNetMPNN_MLP, self).__init__(*args, **kwargs)
+        self.jit_compile = bool(jit_compile)
         """Initialize the no-global encode-process-decode MPNN layer.
 
         Args:
@@ -515,6 +525,10 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
 
     def call(self, g_):
         """Run the MPNN-style no-global encode-process-decode stack."""
+        return self.g_dec_determ.eval_tensor_dict(self._process(g_))
+
+    @compile_graph_call
+    def _process(self, g_):
         g_ = self.g_enc_determ.eval_tensor_dict(g_)
         for _gn in self.g_core_determ:
             go_ = _gn.eval_tensor_dict(g_)
@@ -525,5 +539,4 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
                 g_ = g_next
             else:
                 g_ = go_
-        g_ = self.g_dec_determ.eval_tensor_dict(g_)
         return g_

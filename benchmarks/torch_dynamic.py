@@ -54,6 +54,16 @@ def main():
     def prebuilt(x, index):
         return model.call(dict(nodes=x, senders=index[0], receivers=index[1]))["nodes"]
 
+    internal = SparseGCN(
+        [32, 32], batchnorm=False, use_root_transform=False, jit_compile=True
+    )
+
+    def public_jit(x, index):
+        return internal(dict(nodes=x, senders=index[0], receivers=index[1]))["nodes"]
+
+    public_jit(*graphs[0])
+    internal.set_weights(model.get_weights())
+
     if args.check_grad:
         run = torch.compile(prebuilt, dynamic=True, fullgraph=True)
         for x, index in graphs:
@@ -73,16 +83,21 @@ def main():
             x.requires_grad_(False)
         print("Compiled input and kernel gradients matched PyG", flush=True)
     with torch.inference_mode():
-        time_inference(reference, candidate, prebuilt, graphs, expected, device)
+        time_inference(
+            reference, candidate, prebuilt, public_jit, graphs, expected, device
+        )
 
 
-def time_inference(reference, candidate, prebuilt, graphs, expected, device):
+def time_inference(
+    reference, candidate, prebuilt, public_jit, graphs, expected, device
+):
     for name, fn in [
         ("pyg", reference),
         ("tf_gnns", candidate),
         ("prebuilt", prebuilt),
+        ("public-jit", public_jit),
     ]:
-        for compiled in (False, True):
+        for compiled in (False,) if fn is public_jit else (False, True):
             torch._dynamo.reset()
             torch._dynamo.utils.counters.clear()
             run = (
@@ -102,7 +117,7 @@ def time_inference(reference, candidate, prebuilt, graphs, expected, device):
             print(
                 device,
                 name,
-                "dynamic" if compiled else "eager",
+                "dynamic" if compiled or fn is public_jit else "eager",
                 f"first sweep {startup:.3f}s",
                 result,
                 "us",

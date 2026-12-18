@@ -34,6 +34,11 @@ gap that the stock options cannot close.
 
 ### Controls
 
+Phase 4 first run: `python -m benchmarks.torch_dynamic` with Torch backend,
+RTX 4090 public `jit_compile=True` 251 µs (IQR 1.7) vs eager 282 and PyG
+301; first compiled sweep 0.495 s, one captured graph, zero breaks. CPU
+`--small`: 182 vs 196 and PyG 140 µs. Default eager remains useful on CPU.
+
 - Use a fresh process with `KERAS_BACKEND=torch`. Start with seeded synthetic
   graphs and prebuilt tensors. Measure CPU eager first, then CUDA eager. Cover
   small and larger workloads with different feature widths, graph sizes and

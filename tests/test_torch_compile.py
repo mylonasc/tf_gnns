@@ -1,0 +1,120 @@
+"""Torch compilation through the public Keras layer and model APIs."""
+
+import keras
+import numpy as np
+import pytest
+
+from tf_gnns.models.gcn import GCNv2, SparseGCN, SparseGCNConv
+from tf_gnns.models.graphnet import GraphNetMLP, GraphNetMPNN_MLP
+
+pytestmark = pytest.mark.skipif(keras.backend.backend() != "torch", reason="Torch only")
+
+
+@pytest.fixture
+def captures(monkeypatch):
+    # Exercise real Dynamo tracing in CI without requiring a C++ toolchain.
+    import torch
+
+    original = torch.compile
+    graphs = []
+
+    def capture(gm, inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    def compile_fn(fn, **kwargs):
+        return original(fn, backend=capture, **kwargs)
+
+    monkeypatch.setattr(torch, "compile", compile_fn)
+    torch._dynamo.reset()
+    yield graphs
+    torch._dynamo.reset()
+
+
+def graph(n):
+    import torch
+
+    return dict(
+        nodes=torch.randn(n, 3),
+        senders=torch.arange(n),
+        receivers=torch.arange(n).roll(1),
+    )
+
+
+@pytest.mark.parametrize(
+    "cls", [SparseGCNConv, SparseGCN, GCNv2, GraphNetMLP, GraphNetMPNN_MLP]
+)
+def test_public_layer_jit(cls, captures):
+    import torch
+
+    if cls is GCNv2:
+        layer = cls(8, 3, num_layers=2, batchnorm=False, jit_compile=True)
+    elif cls in (SparseGCN, SparseGCNConv):
+        layer = cls(8, batchnorm=False, jit_compile=True)
+    else:
+        layer = cls(units=8, recurrent=True, core_steps=2, jit_compile=True)
+
+    def inputs(n):
+        data = graph(n)
+        if cls in (GraphNetMLP, GraphNetMPNN_MLP):
+            data["edges"] = torch.randn(n, 2)
+        if cls is GraphNetMLP:
+            data.update(
+                global_attr=torch.randn(2, 4),
+                global_reps_for_edges=torch.arange(n) % 2,
+                global_reps_for_nodes=torch.arange(n) % 2,
+                n_graphs=torch.tensor(2),
+            )
+        return data
+
+    first = inputs(7)
+    layer(first)
+    assert not captures
+    parameters = tuple(layer.parameters())
+    seen = []
+    handle = layer.register_forward_hook(lambda *args: seen.append(True))
+    try:
+        for data in (first, inputs(11)):
+            layer.jit_compile = False
+            expected = layer(data)["nodes"]
+            layer.jit_compile = True
+            actual = layer(data)["nodes"]
+            torch.testing.assert_close(actual, expected)
+            torch.testing.assert_close(
+                torch.autograd.grad(actual.sum(), parameters, allow_unused=True),
+                torch.autograd.grad(expected.sum(), parameters, allow_unused=True),
+            )
+    finally:
+        handle.remove()
+    assert len(seen) == 4 and captures
+    assert all(a is b for a, b in zip(parameters, layer.parameters()))
+
+
+def test_fit_predict_and_reload(captures, tmp_path):
+    features = {
+        "nodes": keras.Input((3,), name="nodes"),
+        "senders": keras.Input((), dtype="int64", name="senders"),
+        "receivers": keras.Input((), dtype="int64", name="receivers"),
+    }
+    layer = SparseGCN([8, 2], batchnorm=False, jit_compile=True)
+    model = keras.Model(features, layer(features)["nodes"])
+    model.compile(optimizer="adam", loss="mse", jit_compile=False)
+    x = {key: val.numpy() for key, val in graph(12).items()}
+    y = np.ones((12, 2), dtype="float32")
+    before = model.predict(x, verbose=0)
+    epochs = []
+    callback = keras.callbacks.LambdaCallback(
+        on_epoch_end=lambda epoch, logs: epochs.append(epoch)
+    )
+    model.fit(
+        x, y, batch_size=12, shuffle=False, epochs=2, callbacks=[callback], verbose=0
+    )
+    assert epochs == [0, 1] and captures
+    assert np.isfinite(model.evaluate(x, y, verbose=0))
+    after = model.predict(x, verbose=0)
+    assert not np.allclose(before, after)
+    path = tmp_path / "model.keras"
+    model.save(path)
+    restored = keras.models.load_model(path, custom_objects={"SparseGCN": SparseGCN})
+    assert restored.get_layer(layer.name).jit_compile
+    np.testing.assert_allclose(restored.predict(x, verbose=0), after, atol=1e-5)
