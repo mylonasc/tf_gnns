@@ -80,9 +80,16 @@ native `index_select` on valid nonnegative indices. These are primitive-level
 findings, not yet CUDA or model bottlenecks. GCN topology rebuilding remains
 an unmeasured hypothesis.
 
-Next: compare int32 and int64 input IDs, profile the larger reduction case,
-then cover concat, max/min and pooling. Add backward timings and CUDA before
-attributing costs at layer level.
+### Matched layer baseline
+
+`KERAS_BACKEND=torch python -m benchmarks.torch_components --steps 10` on
+RTX 4090 (same software) and `CUDA_VISIBLE_DEVICES='' ... --steps 3` on CPU.
+Large CUDA sum/mean: 184/482 µs vs PyG 11/29 µs; one normalized GCN: 1094
+vs 169 µs inference and 1470 vs 325 µs forward+grad. CPU GCN: 13.32 vs
+2.05 ms inference. Keras Torch expands IDs across features via repeat_interleave
+and filters invalid IDs twice after expansion. Test stock Torch reductions
+on unexpanded IDs. OGB runners time PyG batching and use different MPNNs
+(NNConv vs GraphNet); do not treat them as matched model evidence.
 
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
