@@ -3,9 +3,34 @@
 import keras
 import pytest
 
-from tf_gnns.models.gcn import SparseGCNConv
+from tf_gnns.models.gcn import SparseGCN, SparseGCNConv
 
 pytestmark = pytest.mark.skipif(keras.backend.backend() != "torch", reason="Torch only")
+
+
+@pytest.mark.parametrize("root", [False, True])
+def test_stack_recomputes_topology_and_edge_gradients(root):
+    import torch
+
+    stack = SparseGCN([7, 3], batchnorm=False, use_root_transform=root)
+    for n in (5, 8, 5):
+        graph = {
+            "nodes": torch.randn(n, 4, requires_grad=True),
+            "senders": torch.arange(n),
+            "receivers": torch.randperm(n),
+            "edge_weights": torch.rand(n, requires_grad=True),
+        }
+        actual = stack(graph)["nodes"]
+        expected = graph
+        for conv in stack.convs:
+            assert (conv.root_kernel is not None) == root
+            expected = conv(expected)
+        torch.testing.assert_close(actual, expected["nodes"])
+        inputs = [graph["edge_weights"], graph["nodes"], *stack.parameters()]
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.sum(), inputs),
+            torch.autograd.grad(expected["nodes"].sum(), inputs),
+        )
 
 
 @pytest.mark.parametrize("normalize", [False, True])

@@ -122,8 +122,16 @@ matmuls for ordinary float32 linear/ReLU chains, and skips conversion of graph
 tensors already on the model device. RTX 4090 small/large one-core inference:
 2447/2488 → 164/397 µs vs 129/383. Three recurrent steps plus Adam:
 9325/9663 → 1812/2277 µs vs 1665/2158. Baseline was `53e4a61 --steps 4`.
-Next: validate end-to-end GCN training, optimize the remaining dispatch cost,
-and run cross-backend checks.
+
+### MOLHIV training
+
+Plain `SparseGCN` can now share topology within a forward only and disable
+the root transform for PyG parity. `KERAS_BACKEND=torch python -m
+benchmarks.torch_molhiv dataset/ogbg_molhiv/raw --steps 40` (CPU: hide CUDA,
+10 steps). Includes reverse edges, graph pooling, BCE, Adam and checks the
+first update. CUDA 1/64/512 graphs: 816/819/839 µs vs PyG 950/941/957.
+CPU 64 graphs: 1075 vs 1319 µs. CPU single graph inference remains slower
+(205 vs 156 µs). Check repeated shapes, trainable edges and regression suite.
 
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.

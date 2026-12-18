@@ -1,9 +1,10 @@
 """Stock Torch implementation of SparseGCNConv's linear graph operation."""
 
+import keras
 import torch
 
 
-def project_graph(layer, graph):
+def _prepare(layer, graph):
     """Return None for symbolic inputs or policies needing Keras conversion."""
     x, src, dst = graph["nodes"], graph["senders"], graph["receivers"]
     weights = graph.get("edge_weights")
@@ -16,7 +17,8 @@ def project_graph(layer, graph):
         and src.dtype in (torch.int32, torch.int64)
         and dst.dtype in (torch.int32, torch.int64)
         and x.dtype in (torch.float32, torch.float64)
-        and layer._feature_dtype == str(x.dtype).split(".")[-1]
+        and layer._feature_dtype
+        == ("float32" if x.dtype == torch.float32 else "float64")
         and layer._index_dtype in ("int32", "int64")
         and (weights is None or isinstance(weights, torch.Tensor))
     ):
@@ -28,6 +30,7 @@ def project_graph(layer, graph):
 
     # Treat the added diagonal separately: no arange, no concatenated edge
     # tensors, and no repeated gather of every node. Existing loops still count.
+    diagonal = None
     if layer.normalize:
         degree = x.new_zeros(x.size(0))
         degree.scatter_add_(
@@ -38,6 +41,13 @@ def project_graph(layer, graph):
         inv = degree.clamp_min(1e-12).rsqrt()
         scale = inv.index_select(0, dst) * inv.index_select(0, src)
         weights = scale if weights is None else weights * scale
+        if layer.add_self_loops:
+            diagonal = inv.square().unsqueeze(1)
+    return src, dst, weights, diagonal
+
+
+def _project(layer, x, topology):
+    src, dst, weights, diagonal = topology
 
     messages = x.index_select(0, src)
     if weights is not None:
@@ -48,7 +58,7 @@ def project_graph(layer, graph):
     else:
         agg.index_add_(0, dst, messages)
     if layer.add_self_loops:
-        agg = agg + (x * inv.square().unsqueeze(1) if layer.normalize else x)
+        agg = agg + (x * diagonal if diagonal is not None else x)
 
     out = agg @ layer.kernel.value
     if layer.root_kernel is not None:
@@ -56,3 +66,37 @@ def project_graph(layer, graph):
     if layer.bias is not None:
         out = out + layer.bias.value
     return out
+
+
+def project_graph(layer, graph):
+    topology = _prepare(layer, graph)
+    return None if topology is None else _project(layer, graph["nodes"], topology)
+
+
+def project_stack(stack, graph):
+    """Reuse topology within one plain stack call, never across input graphs."""
+    if stack.residual or stack.dropout.rate or stack.batchnorm or stack.layernorm:
+        return None
+    first = stack.convs[0]
+    for layer in stack.convs:
+        if (
+            not layer.built
+            or layer.activation
+            not in (keras.activations.linear, keras.activations.relu)
+            or layer.normalize != first.normalize
+            or layer.add_self_loops != first.add_self_loops
+            or layer._forward_hooks
+            or layer._forward_pre_hooks
+            or layer._backward_hooks
+            or layer._backward_pre_hooks
+        ):
+            return None
+    topology = _prepare(first, graph)
+    if topology is None:
+        return None
+    x = graph["nodes"]
+    for layer in stack.convs:
+        x = _project(layer, x, topology)
+        if layer.activation is keras.activations.relu:
+            x = torch.relu(x)
+    return {**graph, "nodes": x}

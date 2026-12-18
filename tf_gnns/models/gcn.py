@@ -275,6 +275,8 @@ class SparseGCN(keras.layers.Layer):
             learnable linear projection on residual paths when hidden feature
             dimensions do not match. Projection is only used for hidden layers
             (not the final output layer).
+        use_root_transform: Include a separate root projection in each layer.
+            Set to False for vanilla GCN with self-loops.
         feature_dtype: Optional dtype override for feature tensors and weights.
         index_dtype: Optional dtype override for graph index tensors.
         **kwargs: Forwarded to ``keras.layers.Layer``.
@@ -301,6 +303,7 @@ class SparseGCN(keras.layers.Layer):
         residual_projection=False,
         feature_dtype=None,
         index_dtype=None,
+        use_root_transform=True,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -333,6 +336,7 @@ class SparseGCN(keras.layers.Layer):
                 SparseGCNConv(
                     units=width,
                     activation=conv_activation,
+                    use_root_transform=use_root_transform,
                     add_self_loops=add_self_loops,
                     normalize=normalize,
                     batchnorm=self.batchnorm,
@@ -367,6 +371,12 @@ class SparseGCN(keras.layers.Layer):
         Returns:
             Graph tensor-dict with transformed ``nodes``.
         """
+        if backend_ops.active_backend() == "torch":
+            from ._torch_gcn import project_stack
+
+            result = project_stack(self, d)
+            if result is not None:
+                return result
         out = d
         for i, conv in enumerate(self.convs):
             prev_nodes = out["nodes"]
