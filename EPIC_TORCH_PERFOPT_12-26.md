@@ -20,6 +20,20 @@ gap that the stock options cannot close.
 
 ## Measurement protocol
 
+### Phase 4: public Keras API compilation ([#17](https://github.com/mylonasc/tf_gnns/issues/17))
+
+1. Make layer `jit_compile=True` opt in to lazy, dynamic Torch compilation
+   behind ordinary `layer(graph)`. Keras owns variables, build, hooks and
+   serialization. Skip symbolic/meta calls and defer to an enclosing compiler.
+2. Start with SparseGCNConv and SparseGCN, then GCNv2 and GraphNet/MPNN.
+   Prefer one compiled region for the whole stack or recurrent loop.
+3. Check changing sizes, gradients, optimizer updates, fit/evaluate/predict,
+   callbacks, save/load and trainer-level JIT. Compare eager and compiled public
+   calls against PyG on CPU/CUDA; report startup separately. Direct `.call()`
+   is a diagnostic lower bound, not the acceptance benchmark.
+
+### Controls
+
 - Use a fresh process with `KERAS_BACKEND=torch`. Start with seeded synthetic
   graphs and prebuilt tensors. Measure CPU eager first, then CUDA eager. Cover
   small and larger workloads with different feature widths, graph sizes and
