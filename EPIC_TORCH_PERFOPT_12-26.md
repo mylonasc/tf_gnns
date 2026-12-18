@@ -170,6 +170,17 @@ to 212/287 µs. Large CUDA four-way global: 480 vs 419 µs PyG. Isolated groups
 now return zeros. Core and global reducer overrides are honored; this changes
 the expected MLP input width for formerly ignored composite choices.
 
+### Dynamic shapes and small inputs
+
+`KERAS_BACKEND=torch python -m benchmarks.torch_dynamic --check-grad`: CUDA
+two-layer GCN rotating 64/195/1024/4096 nodes: eager PyG 300 µs, Keras 282,
+compiled PyG 470, compiled Keras wrapper 330. The wrapper hits Dynamo tuple
+identity checks. After ordinary build, direct `model.call` took 116 µs eager,
+89 µs compiled (one graph, zero breaks); all input/kernel gradient checks
+passed. CPU `--small`: eager PyG 160, Keras wrapper 200, prebuilt 56 eager,
+42 compiled. These are prepared tensors; use the public wrapper for automatic
+conversion and hooks. [Global profile](https://github.com/mylonasc/tf_gnns/issues/15#issuecomment-7844406120).
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative

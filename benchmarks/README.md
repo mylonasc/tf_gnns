@@ -8,6 +8,8 @@ After installing the `bench` group, run from the repository root:
 export KERAS_BACKEND=torch
 python -m benchmarks.torch_components --steps 20
 python -m benchmarks.torch_graphnet --steps 10
+python -m benchmarks.torch_globals --steps 10
+python -m benchmarks.torch_dynamic --check-grad
 python -m benchmarks.torch_molhiv dataset/ogbg_molhiv/raw --steps 40
 ```
 
@@ -26,6 +28,35 @@ fixed batches, with CUDA synchronization at window boundaries. These measure
 steady-state model cost. The older multi-framework runners below include
 PyG batch construction in the timed step and the MPNN runner compares
 different architectures (NNConv and GraphNet).
+
+### Global updates and dynamic shapes
+
+`torch_globals` measures receiver aggregation alone and in a full edge, node,
+and global update. Use `--mode mean_max_min_sum --compile` to isolate compiled
+four-way pooling. All three reducers default to the selected aggregation.
+`node_to_global_aggr_fn` and `edge_to_global_aggr_fn` can override the respective
+global paths. Empty groups contribute zeros. Correctly honoring a composite
+choice in an older configuration that silently used mean changes MLP input
+widths; check weight shapes when loading an older checkpoint.
+
+`torch_dynamic` rotates four graph sizes (`--small` repeats only the smallest).
+It reports the first sweep separately from warmed-up inference. The first
+sweep depends on the local compiler cache. `--check-grad` also compares compiled
+input and kernel gradients to eager PyG. For a plain Torch-backed `SparseGCN`
+with prepared tensors you can avoid repeated Keras argument handling:
+
+```python
+model = SparseGCN([32, 32], batchnorm=False, use_root_transform=False)
+model(graph)  # Build once using the normal Keras entry point.
+run = torch.compile(model.call, dynamic=True, fullgraph=True)
+nodes = run(graph)["nodes"]
+```
+
+Here `graph` is a dict of device-resident Torch tensors (`nodes` in float32,
+`senders` and `receivers` in int64). Direct `call` bypasses Keras input
+conversion, automatic casting and outer layer hooks. Use `model(graph)` when
+these are required. For short jobs compare `model.call(graph)` eagerly first;
+compilation takes time to amortize.
 
 ## Multi-framework runs
 

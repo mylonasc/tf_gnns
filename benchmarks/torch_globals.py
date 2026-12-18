@@ -29,7 +29,7 @@ def linear_chain(model):
     return apply
 
 
-def benchmark(n, width, mode, device, steps):
+def benchmark(n, width, mode, device, steps, compiled):
     groups, e = n // 32, 4 * n
     batch = torch.arange(n, device=device) // 32
     edge_batch = torch.arange(e, device=device) // 128
@@ -81,7 +81,7 @@ def benchmark(n, width, mode, device, steps):
             (lambda: net.edge_aggregation_function_seg(m, dst, n), (m,)),
         ],
         steps,
-        False,
+        compiled,
     )
     compare(
         "global-" + mode,
@@ -90,13 +90,17 @@ def benchmark(n, width, mode, device, steps):
             (lambda: net.eval_tensor_dict(td)["global_attr"], inputs),
         ],
         steps,
-        False,
+        compiled,
     )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steps", type=int, default=10)
+    parser.add_argument("--compile", action="store_true")
+    parser.add_argument(
+        "--mode", choices=("mean", "mean_max", "mean_max_min", "mean_max_min_sum")
+    )
     args = parser.parse_args()
     if keras.backend.backend() != "torch":
         parser.error("Set KERAS_BACKEND=torch")
@@ -110,5 +114,10 @@ if __name__ == "__main__":
     )
     for n, width in [(64, 32), (2048, 64)]:
         print(n, width)
-        for mode in ("mean", "mean_max", "mean_max_min", "mean_max_min_sum"):
-            benchmark(n, width, mode, device, args.steps)
+        modes = (
+            [args.mode]
+            if args.mode
+            else ("mean", "mean_max", "mean_max_min", "mean_max_min_sum")
+        )
+        for mode in modes:
+            benchmark(n, width, mode, device, args.steps, args.compile)
