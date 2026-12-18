@@ -181,6 +181,14 @@ passed. CPU `--small`: eager PyG 160, Keras wrapper 200, prebuilt 56 eager,
 42 compiled. These are prepared tensors; use the public wrapper for automatic
 conversion and hooks. [Global profile](https://github.com/mylonasc/tf_gnns/issues/15#issuecomment-7844406120).
 
+`torch_globals --mode mean_max_min_sum --compile --steps 15` on CUDA: large
+full update 350 vs 333 µs inference and 1088 vs 1016 µs forward+grad. Small
+forward+grad 919 vs 956 µs, within the timing spread. Eager global updates
+and standalone reducers still have overhead. No custom kernel justified yet.
+Validation at 3245e65: 127 Torch tests, 29 targeted TensorFlow tests, native
+JAX CPU checks for all three composites including empty groups, and CUDA
+output/gradient parity in both benchmark scripts passed.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative
