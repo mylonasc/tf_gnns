@@ -1,0 +1,98 @@
+# Torch backend performance investigation — December 2026
+
+**Branch:** `torch-perfopt` · **Parent:** [#13][epic] · **Baseline:** `dd3f85b`
+
+Find **which** supported `tf_gnns` components underperform against PyTorch
+Geometric (PyG) on the same workload, **where** the gap appears, and **why**.
+Establish a matched baseline and attribute costs before changing the runtime.
+Prefer portable Keras 3 changes, then stock Torch. Custom kernels are out of
+scope unless the maintainers approve a separate follow-up based on a measured
+gap that the stock options cannot close.
+
+## Profiling ladder
+
+| Step | Workload and comparison | What to isolate |
+| --- | --- | --- |
+| 1. Primitives ([#14][primitives]) | Start with `backend_ops.gather`, concat, segment sum/mean/max/min and empty-group variants, then graph pooling. Compare the facade with direct `keras.ops` on Torch, equivalent stock Torch ops, and PyG scatter/pooling where semantics match. | Python/Keras dispatch, index casts and copies, extra reductions and masking, kernel launches, allocation and memory traffic. |
+| 2a. Simple layers ([#15][layers]) | Match `GraphIndep` against independent native Torch MLPs; compare a bare `SparseGCNConv` with PyG `GCNConv` and a semantically equivalent Torch reference. Turn on self-loops, normalization and other layer options one at a time. | Keras layer dispatch, edge preparation, projection order, gather/weighted reduction, and post-processing. Time rebuilding vs reusing topology separately. |
+| 2b. Single GraphNet blocks ([#15][layers]) | Profile the simplest no-global `GraphNet`/`GNCellMLP` with sum, then mean/max/min and supported composites. Add global broadcasts and node/edge-to-global pooling individually before timing the full block. Use equivalent PyG `MessagePassing` or a labeled native Torch reference. | Edge gather/concat/MLP, receiver reduction, node MLP, global path, and the impact of extra aggregate channels on the downstream MLP. Compare tensor dict and `GraphTuple` separately; only time object-graph dispatch where supported. |
+| 3. Complete models ([#16][models]) | Scale to `SparseGCN`/`GCNv2` and `GraphNetMPNN_MLP`/`GraphNetMLP`; vary depth, recurrence, and residuals one at a time. Then reproduce matched GCN and MPNN runs with the existing OGBG-MOLHIV suites. | Does the isolated cost explain end-to-end throughput? Keep batching, graph conversion, transfers, model, and optimizer costs distinct. Confirm which effects remain with static and variable graph shapes. |
+
+## Measurement protocol
+
+- Use a fresh process with `KERAS_BACKEND=torch`. Start with seeded synthetic
+  graphs and prebuilt tensors. Measure CPU eager first, then CUDA eager. Cover
+  small and larger workloads with different feature widths, graph sizes and
+  batch sizes; add skewed degrees and isolated nodes. Record versions, commit,
+  device, thread settings, shapes, seed, precision policy, and commands.
+- Match weights, inputs, edge orientation, duplicate edges, self-loops,
+  normalization, empty-group handling, output widths, and training mode.
+  Compare matching index dtypes where possible and label any mandatory casts
+  separately. Check outputs and gradients before timing. Do not report a
+  different operation or an unsupported case as a slowdown.
+- Separate inference, forward with autograd, backward, and optimizer step.
+  Time repeated warmed-up runs without the profiler and report median/spread,
+  absolute delta, and ratio against the matched baseline. Synchronize CUDA
+  around elapsed-time windows; collect separate `torch.profiler` traces for CPU
+  and CUDA time, counts, allocations, transfers and synchronization.
+- After eager attribution, compare the same `torch.compile` scope for both
+  implementations. Compare fixed shapes first, then real shape variation;
+  report compilation/startup, graph breaks, recompiles, and steady state
+  separately. Record PyG optional extensions used, if any.
+- Use [the benchmark README](benchmarks/README.md) for the integration runs.
+  Audit actual defaults, setup and timed boundaries in both GCN and MPNN
+  runners before interpreting totals. The checked-in GCN snapshot is not a
+  matched Keras-on-Torch vs PyG baseline.
+
+## What to test once bottlenecks are measured
+
+1. **Keras 3:** remove avoidable conversions/casts or intermediate tensors,
+   reuse topology or counts when valid, and check existing Keras ops and
+   compile-friendly composition. Preserve public behavior across backends.
+2. **Stock Torch:** compare `index_select`, `index_add_`, `scatter_reduce_`,
+   standard sparse operations where semantically valid, and `torch.compile` on
+   the matched path. Isolate any Torch-only fast path and keep the portable
+   fallback. Retest correctness and other supported backends before proposing
+   changes.
+3. **Decision:** rank remaining gaps by repeatability and contribution to
+   representative model time. Only propose a custom kernel if a profiler-backed
+   residual justifies the correctness, maintenance, and portability costs.
+
+## Findings and exit criteria
+
+### First measurement: eager CPU inference
+
+The [primitive pilot][pilot] includes the script, raw timings and profiler
+counts. Three fresh processes ran on one pinned CPU thread (i7-13700F;
+Keras 3.14.1, Torch 2.12.0, PyG 2.8.1). All cases passed forward and input
+gradient parity. These timings use float32 features and int64 input indices.
+
+| Workload (nodes / edges / width) | Gather vs native Torch | Segment sum vs PyG | Segment mean vs PyG |
+| --- | ---: | ---: | ---: |
+| 64 / 256 / 32 | 50 vs 2.3 µs (22×) | 94 vs 6.7 µs (14×) | 249 vs 12.7 µs (20×) |
+| 4096 / 32768 / 64 | 340 vs 239 µs (1.4×) | 17.13 vs 0.52 ms (33×) | 16.60 vs 0.60 ms (28×) |
+
+Segment reductions are the first lead: direct Keras is also slower, and the
+small mean trace shows two `scatter_reduce` calls plus index processing and
+scalar reads where PyG uses two `scatter_add_` calls. Gather is a second lead:
+the small facade trace shows two dtype copies and bounds handling beyond
+native `index_select` on valid nonnegative indices. These are primitive-level
+findings, not yet CUDA or model bottlenecks. GCN topology rebuilding remains
+an unmeasured hypothesis.
+
+Next: compare int32 and int64 input IDs, profile the larger reduction case,
+then cover concat, max/min and pooling. Add backward timings and CUDA before
+attributing costs at layer level.
+
+Record each result with workload, baseline and parity check, latency/spread,
+profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
+Close with a ranked bottleneck table and a recommendation (including negative
+results), linked to reproducible traces/commands in GitHub. Once ready to merge,
+archive this log in the issues and remove this file and the temporary `AGENTS.md`
+block in a cleanup commit on `torch-perfopt`.
+
+[epic]: https://github.com/mylonasc/tf_gnns/issues/13
+[primitives]: https://github.com/mylonasc/tf_gnns/issues/14
+[layers]: https://github.com/mylonasc/tf_gnns/issues/15
+[models]: https://github.com/mylonasc/tf_gnns/issues/16
+[pilot]: https://github.com/mylonasc/tf_gnns/issues/14#issuecomment-7842465011
