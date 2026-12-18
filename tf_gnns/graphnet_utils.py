@@ -217,6 +217,7 @@ class GraphNet:
         graph_independent=False,
         use_global_input=False,
         name=None,
+        edge_to_global_aggregation_function=None,
     ):
         """Initialize a GraphNet block.
 
@@ -233,6 +234,7 @@ class GraphNet:
             use_global_input: Whether global features are provided as model
                 inputs.
             name: Optional block name.
+            edge_to_global_aggregation_function: Optional edge pooling override.
         """
         self.edge_aggregation_function, self.edge_aggregation_function_seg = [
             None,
@@ -302,6 +304,10 @@ class GraphNet:
                 1
             ]  # input dimension 1 of edge mlp is the edge state size by convention.
 
+        self.edge_to_global_segment = (
+            self.edge_aggregation_function_seg if edge_to_global_aggregation_function is None
+            else edge_to_global_aggregation_function[1]
+        )
         self.weights = self._weights()
 
     @staticmethod
@@ -633,7 +639,7 @@ class GraphNet:
             if (
                 self.has_seg_aggregator_node_to_edge
             ):  # <- same aggregator for edges-to-nodes and edges-to-global.
-                edges_to_global_messages = self.edge_aggregation_function_seg(
+                edges_to_global_messages = self.edge_to_global_segment(
                     tf_graph_tuple.edges,
                     tf_graph_tuple._global_reps_for_edges,
                     tf_graph_tuple.n_graphs,
@@ -763,14 +769,18 @@ class GraphNet:
     ):
 
         global_inputs = {}
-        if n_graphs is None:
+        # A tensor count would force a device sync or miss the indexed Torch path.
+        # Each global feature row already represents exactly one graph.
+        if n_graphs is None or (global_attr is not None and backend_ops.active_backend() == "torch"):
             n_graphs = backend_ops.first_dim(global_attr)
+        elif backend_ops.active_backend() == "torch" and n_nodes is not None:
+            n_graphs = backend_ops.first_dim(n_nodes)
 
         if GlobalInput.EDGE_AGG_STATE.value in self.global_input_dict.keys():
             if (
                 self.has_seg_aggregator_edge_to_global
             ):  # <- same aggregator for edges-to-nodes and edges-to-global.
-                edges_to_global_messages = self.edge_aggregation_function_seg(
+                edges_to_global_messages = self.edge_to_global_segment(
                     edges, global_reps_for_edges, n_graphs
                 )
                 global_inputs.update(
@@ -1292,12 +1302,7 @@ def make_mean_max_agg(input_size):
     m_basic = keras.Model(inputs=x, outputs=agg_out, name="basic_meanmax_aggregator")
 
     def tf_function_agg(x, recv, max_seq):
-        v1, v2 = (
-            backend_ops.segment_mean(x, recv, max_seq),
-            backend_ops.segment_max(x, recv, max_seq),
-        )
-        agg_ss = backend_ops.concat([v1, v2], axis=-1)
-        return agg_ss
+        return backend_ops.segment_composite(x, recv, max_seq, 2)
 
     return m_basic, tf_function_agg
 
@@ -1323,13 +1328,7 @@ def make_mean_max_min_agg(input_size):
     )
 
     def tf_function_agg(x, recv, max_seq):
-        v1, v2, v3 = (
-            backend_ops.segment_mean(x, recv, max_seq),
-            unsorted_segment_max_or_zero(x, recv, max_seq),
-            unsorted_segment_min_or_zero(x, recv, max_seq),
-        )
-        agg_ss = backend_ops.concat([v1, v2, v3], axis=-1)
-        return agg_ss
+        return backend_ops.segment_composite(x, recv, max_seq, 3)
 
     return m_basic, tf_function_agg
 
@@ -1346,14 +1345,7 @@ def make_mean_max_min_sum_agg(input_size):
     )
 
     def tf_function_agg(x, recv, max_seq):
-        v1, v2, v3, v4 = (
-            backend_ops.segment_mean(x, recv, max_seq),
-            backend_ops.segment_max(x, recv, max_seq),
-            backend_ops.segment_min(x, recv, max_seq),
-            backend_ops.segment_sum(x, recv, max_seq),
-        )
-        agg_ss = backend_ops.concat([v1, v2, v3, v4], axis=-1)
-        return agg_ss
+        return backend_ops.segment_composite(x, recv, max_seq, 4)
 
     return m_basic, tf_function_agg
 
@@ -1511,10 +1503,10 @@ def make_mlp_graphnet_functions(
         edge_output_message_size = edge_output_size
         node_input_message_size = agg_to_message(edge_output_size)[aggregation_function]
         node_to_global_message_size = agg_to_message(node_output_size)[
-            aggregation_function
+            node_to_global_aggr_fn
         ]
         edge_to_global_message_size = agg_to_message(edge_output_size)[
-            aggregation_function
+            edge_to_global_aggr_fn
         ]
     else:
         edge_output_message_size = edge_output_size
@@ -1582,7 +1574,10 @@ def make_mlp_graphnet_functions(
     ## Aggregation function:
 
     node_to_global_agg = None
+    edge_to_global_agg = None
     if not graph_indep:
+        if edge_to_global_aggr_fn != aggregation_function:
+            edge_to_global_agg = _aggregation_function_factory(input_shape, edge_to_global_aggr_fn)
         n_input_shape = [None, *node_mlp.outputs[0].shape[1:]]
         node_to_global_agg = _aggregation_function_factory(
             n_input_shape, node_to_global_aggr_fn
@@ -1633,7 +1628,8 @@ def make_mlp_graphnet_functions(
         "node_function": node_mlp,
         "global_function": global_mlp,
         "edge_aggregation_function": agg_fcn,
-        "node_to_global_aggregation_function": node_to_global_agg,  # <- the constructor for GNs does not support different aggs. for edges yet.
+        "node_to_global_aggregation_function": node_to_global_agg,
+        "edge_to_global_aggregation_function": edge_to_global_agg,
         "graph_independent": graph_indep,
         "use_global_input": use_global_input,
     }  # Can be passed directly  to the GraphNet construction with **kwargs

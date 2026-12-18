@@ -163,6 +163,13 @@ trainable variable; older Torch state dicts may lack the missing parameters.
 four times, computes sums twice and produces infinite extrema for isolated
 receivers. MPNN and full GraphNet stacks also ignore the requested core reducer.
 
+Using the number of rows in global features avoids converting a scalar count
+from device. Reusing the indices, sum and empty mask across composite reducers
+reduced the same small CUDA global mean/four-way calls to 321/477 µs and CPU
+to 212/287 µs. Large CUDA four-way global: 480 vs 419 µs PyG. Isolated groups
+now return zeros. Core and global reducer overrides are honored; this changes
+the expected MLP input width for formerly ignored composite choices.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative

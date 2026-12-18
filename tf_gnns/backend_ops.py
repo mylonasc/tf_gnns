@@ -36,7 +36,7 @@ def _torch_rows(values, indices):
     )
 
 
-def _torch_segment(values, indices, num_groups, reduction, zero_empty=False):
+def _torch_segment(values, indices, num_groups, reduction, zero_empty=False, parts=1):
     if not (
         _torch_rows(values, indices)
         and isinstance(num_groups, int)
@@ -69,7 +69,24 @@ def _torch_segment(values, indices, num_groups, reduction, zero_empty=False):
             counts = source.new_zeros(size).index_add_(
                 0, ids, source.new_ones(ids.shape)
             )
-            result = result / counts.clamp_min_(1).view(broadcast)
+            counts = counts.view(broadcast)
+            if parts > 1:
+                # Composite reducers share the index, the sum used for mean,
+                # and the empty-group mask. Preserve zero-extremum gradients.
+                missing = counts == 0
+                mean = result / counts.clamp_min_(1)
+                columns = [mean.to(values.dtype)]
+                rows = ids.view((-1,) + (1,) * (values.ndim - 1)).expand_as(values)
+                for op, fill in (("amax", -float("inf")), ("amin", float("inf")))[
+                    : parts - 1
+                ]:
+                    extreme = values.new_full(shape, fill)
+                    extreme.scatter_reduce_(0, rows, values, op, include_self=False)
+                    columns.append(extreme.masked_fill(missing, 0))
+                if parts == 4:
+                    columns.append(result.to(values.dtype))
+                return torch.cat(columns, dim=-1)[1:-1]
+            result = result / counts.clamp_min_(1)
         result = result.to(values.dtype)
     else:
         fill = -float("inf") if reduction == "amax" else float("inf")
@@ -82,6 +99,15 @@ def _torch_segment(values, indices, num_groups, reduction, zero_empty=False):
             missing = values.new_ones(size, dtype=torch.bool).index_fill_(0, ids, False)
             result = result.masked_fill(missing.view(broadcast), 0)
     return result[1:-1]
+
+
+def segment_composite(values, indices, num_groups, parts):
+    """Concatenate mean, max, optionally min and sum; empty groups are zero."""
+    result = _torch_segment(values, indices, num_groups, "mean", parts=parts)
+    if result is not None:
+        return result
+    reducers = (segment_mean, segment_max_or_zero, segment_min_or_zero, segment_sum)
+    return concat([fn(values, indices, num_groups) for fn in reducers[:parts]])
 
 
 def active_backend():

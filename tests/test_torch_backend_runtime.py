@@ -54,6 +54,41 @@ def test_torch_backend_graphtuple_to_tensor_dict_is_backend_tensors():
         assert backend_ops.is_tensor(value), f"{key} is not a backend tensor"
 
 
+@pytest.mark.parametrize("with_global", [False, True])
+def test_core_aggregation_is_used_even_with_isolated_nodes(with_global):
+    import torch
+
+    from tf_gnns.models.graphnet import GraphNetMLP, GraphNetMPNN_MLP
+
+    td, _ = _make_td(with_global=with_global)
+    cls = GraphNetMLP if with_global else GraphNetMPNN_MLP
+    model = cls(units=8, aggregation_function="mean_max_min_sum")
+    out = model(td)
+    assert torch.isfinite(out["nodes"]).all()
+    core = model.g_core_determ[0]
+    pooled = core.edge_aggregation_function_seg(td["edges"], td["receivers"], 4)
+    assert pooled.shape == (4, 8)
+    torch.testing.assert_close(pooled[0], torch.zeros_like(pooled[0]))
+
+
+def test_independent_global_reducers_match_graph_tuple_and_dict():
+    import torch
+
+    from tf_gnns.graphnet_utils import make_full_graphnet_functions
+
+    td, gt = _make_td(with_global=True)
+    net = GraphNet(**make_full_graphnet_functions(
+        8, 2, aggregation_function="mean", node_to_global_aggr_fn="mean_max",
+        edge_to_global_aggr_fn="mean_max_min_sum",
+    ))
+    widths = {x.name: x.shape[-1] for x in net.global_function.inputs}
+    assert widths["node_state_agg"] == 4
+    assert widths["edge_state_agg"] == 8
+    actual = net.eval_tensor_dict(td)["global_attr"]
+    expected = net.graph_tuple_eval(gt).global_attr
+    torch.testing.assert_close(actual, expected)
+
+
 @pytest.mark.parametrize("recurrent", [False, True])
 def test_mpnn_optimizer_sees_all_parameters(recurrent):
     import torch

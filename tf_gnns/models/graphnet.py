@@ -199,7 +199,8 @@ class GraphNetMLP(keras.layers.Layer):
                 g = GraphNet(
                     **_scoped_functions(
                         f"core_{c_}", make_full_graphnet_functions,
-                        self.core_units, node_or_core_input_size=self.core
+                        self.core_units, node_or_core_input_size=self.core,
+                        aggregation_function=self.aggregation_function,
                     )
                 )
 
@@ -448,6 +449,7 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         )
         g_core_determ_list = []
         core_params = {
+            "aggregation_function": self.aggregation_function,
             "node_input_size": self.core,
             "node_output_size": self.core,
             "use_global_to_edge": False,
