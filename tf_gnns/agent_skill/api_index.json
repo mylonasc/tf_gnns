@@ -46,7 +46,7 @@
       "name": "GraphIndep",
       "returns": "",
       "signature": "GraphIndep(units_out, gn_mlp_units=[], node_output_size=None, edge_output_size=None, global_output_size=None, activation='relu', *args, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:286",
+      "source": "tf_gnns/models/graphnet.py:287",
       "summary": "Graph-independent block with optional global input handling.",
       "topic": "graphnets"
     },
@@ -76,7 +76,7 @@
       "name": "GraphNetMPNN_MLP",
       "returns": "",
       "signature": "GraphNetMPNN_MLP(units=32, core_units=None, core_size=None, gi_units=None, core_steps=1, edge_input_size=None, node_input_size=None, edge_output_size=None, node_output_size=None, recurrent=False, residual=True, aggregation_function='mean', *args, jit_compile=False, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:372",
+      "source": "tf_gnns/models/graphnet.py:373",
       "summary": "MLP-based MPNN without graph-level global state updates.",
       "topic": "graphnets"
     },

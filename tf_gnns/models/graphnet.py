@@ -150,11 +150,12 @@ class GraphNetMLP(keras.layers.Layer):
         self.is_residual = residual
         self.core_steps = core_steps
 
-        if edge_input_size is not None and node_input_size is not None:
-            self.build(edge_input_size, node_input_size)
-            self.is_built = True
-
         self.all_weights = []
+        if edge_input_size is not None and node_input_size is not None:
+            shapes = {"nodes": (None, node_input_size), "edges": (None, edge_input_size)}
+            if global_input_size is not None:
+                shapes["global_attr"] = (None, global_input_size)
+            self.build(shapes)
 
     def build(self, d_shapes):
         node_input_size, edge_input_size = d_shapes["nodes"][-1], d_shapes["edges"][-1]
@@ -227,7 +228,7 @@ class GraphNetMLP(keras.layers.Layer):
 
         self.is_built = True
 
-        if self._is_recurrent:
+        if self._is_recurrent and g_core_determ_list:
             core_weights = g_core_determ_list[0].weights
         else:
             core_weights = []
@@ -431,11 +432,9 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         self.is_residual = residual
         self.core_steps = core_steps
 
-        if edge_input_size is not None and node_input_size is not None:
-            self.build(edge_input_size, node_input_size)
-            self.is_built = True
-
         self.all_weights = []
+        if edge_input_size is not None and node_input_size is not None:
+            self.build({"nodes": (None, node_input_size), "edges": (None, edge_input_size)})
 
     def build(self, d_shapes):
         """Build encoder, processor, and decoder GraphNet modules."""
@@ -497,7 +496,7 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
             )
         )
         self.is_built = True
-        if self._is_recurrent:
+        if self._is_recurrent and g_core_determ_list:
             core_weights = g_core_determ_list[0].weights
         else:
             core_weights = []

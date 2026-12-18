@@ -41,6 +41,42 @@ def graph(n):
     )
 
 
+@pytest.mark.parametrize("steps", [0, 2])
+@pytest.mark.parametrize("with_global", [False, True])
+def test_mpnn_explicit_widths_match_lazy_build(steps, with_global):
+    import torch
+
+    cls = GraphNetMLP if with_global else GraphNetMPNN_MLP
+    opts = dict(
+        units=8,
+        core_steps=steps,
+        recurrent=True,
+        core_size=5,
+        core_units=7,
+        gi_units=6,
+        edge_output_size=4,
+        node_output_size=2,
+    )
+    sizes = dict(node_input_size=3, edge_input_size=2)
+    data = graph(7)
+    data["edges"] = torch.randn(7, 2)
+    if with_global:
+        sizes["global_input_size"] = 4
+        opts["global_output_size"] = 1
+        data.update(
+            global_attr=torch.randn(1, 4),
+            global_reps_for_nodes=torch.zeros(7, dtype=torch.long),
+            global_reps_for_edges=torch.zeros(7, dtype=torch.long),
+        )
+    built = cls(**opts, **sizes)
+    lazy = cls(**opts)
+    expected = lazy(data)
+    assert len(built.trainable_variables) == len(lazy.trainable_variables) > 0
+    assert len(list(built.parameters())) == len(lazy.trainable_variables)
+    built.set_weights(lazy.get_weights())
+    torch.testing.assert_close(built(data), expected)
+
+
 @pytest.mark.parametrize(
     "cls", [SparseGCNConv, SparseGCN, GCNv2, GraphNetMLP, GraphNetMPNN_MLP]
 )
