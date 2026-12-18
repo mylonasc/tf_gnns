@@ -54,6 +54,35 @@ def test_torch_backend_graphtuple_to_tensor_dict_is_backend_tensors():
         assert backend_ops.is_tensor(value), f"{key} is not a backend tensor"
 
 
+def test_factory_mlp_uses_live_parameters_and_honors_hooks():
+    import torch
+
+    td, _ = _make_td(with_global=False)
+    gn = GraphNet(**make_mlp_graphnet_functions(
+        8, node_input_size=2, edge_input_size=2, node_output_size=2, edge_output_size=2
+    ))
+    weights = [v.value for v in gn.weights]
+    def evaluate():
+        result = gn.eval_tensor_dict(td)["nodes"]
+        return result, torch.autograd.grad(result.sum(), weights)
+
+    initial, _ = evaluate()
+    with torch.no_grad():
+        gn.node_function.get_layer("dense_3").bias.value.add_(1)
+    actual = evaluate()
+    torch.testing.assert_close(actual[0], initial + 1)
+    seen = []
+    handles = [model.register_forward_hook(lambda *args: seen.append(True))
+               for model in (gn.edge_function, gn.node_function)]
+    try:
+        expected = evaluate()
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert len(seen) == 2
+    torch.testing.assert_close(actual, expected)
+
+
 def test_torch_backend_eval_tensor_dict_matches_graph_tuple_eval():
     td, gt = _make_td(with_global=True)
     gn_args = make_mlp_graphnet_functions(

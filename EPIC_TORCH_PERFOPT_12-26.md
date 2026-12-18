@@ -111,7 +111,19 @@ large GCN inference/forward+grad: 210/343 µs vs PyG 149/286 (previously
 substantially with allocation state. `--compile --gcn-only --steps 15`
 on CUDA triggered Dynamo's recompile limit in Keras `any_symbolic_tensors`;
 large GCN took 260/455 µs vs 215/479, slower than eager for inference.
-Next: profile factory MLP dispatch and matched GraphNet core training.
+
+### GraphNet
+
+`KERAS_BACKEND=torch python -m benchmarks.torch_graphnet --steps 10` compares
+the no-global core with equivalent Torch linear layers and PyG mean scatter.
+In 100 original calls, cProfile showed 1200 Keras layer dispatches and 5400
+symbolic checks. The factory now uses live Keras parameters with native Torch
+matmuls for ordinary float32 linear/ReLU chains, and skips conversion of graph
+tensors already on the model device. RTX 4090 small/large one-core inference:
+2447/2488 → 164/397 µs vs 129/383. Three recurrent steps plus Adam:
+9325/9663 → 1812/2277 µs vs 1665/2158. Baseline was `53e4a61 --steps 4`.
+Next: validate end-to-end GCN training, optimize the remaining dispatch cost,
+and run cross-backend checks.
 
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.

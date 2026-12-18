@@ -16,6 +16,15 @@ else:
     torch = None
 
 
+def on_torch_device(value, device):
+    """Whether a graph field already resides on the model's Torch device."""
+    return (
+        device is not None
+        and isinstance(value, torch.Tensor)
+        and value.device == device
+    )
+
+
 def _torch_rows(values, indices):
     return (
         torch is not None
@@ -127,6 +136,8 @@ def concat(xs, axis=-1):
 
 
 def first_dim(x):
+    if torch is not None and isinstance(x, torch.Tensor):
+        return x.shape[0]
     return keras.ops.shape(x)[0]
 
 

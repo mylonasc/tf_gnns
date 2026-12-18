@@ -190,6 +190,15 @@ class GlobalInput(Enum):
     NODE_AGG_STATE = "node_state_agg"
 
 
+def _apply_update(model, inputs):
+    fast_call = getattr(model, "_tfgnns_dense_call", None)
+    if fast_call is not None:
+        result = fast_call(inputs)
+        if result is not None:
+            return result
+    return model(inputs)
+
+
 class GraphNet:
     """One GraphNet computation block.
 
@@ -694,7 +703,7 @@ class GraphNet:
                 }
             )
 
-        edges = self.edge_function(edge_inputs)
+        edges = _apply_update(self.edge_function, edge_inputs)
         return edges
 
     def node_block(
@@ -735,7 +744,7 @@ class GraphNet:
                 raise Exception("Not Implemented!")
             node_inputs.update({NodeInput.EDGE_AGG_STATE.value: edge_to_nodes_messages})
 
-        nodes = self.node_function(node_inputs)
+        nodes = _apply_update(self.node_function, node_inputs)
 
         return nodes
 
@@ -782,7 +791,7 @@ class GraphNet:
             global_inputs.update({GlobalInput.GLOBAL_STATE.value: global_attr})
 
         if len(global_inputs) > 0:
-            global_attr = self.global_function(global_inputs)
+            global_attr = _apply_update(self.global_function, global_inputs)
         return global_attr
 
     def eval_tensor_dict(self, d):
@@ -808,8 +817,11 @@ class GraphNet:
             "n_graphs",
         }
         d_ = {k: v for k, v in d.items() if k in expected_keys}
+        device = None
+        if backend_ops.active_backend() == "torch" and self.weights:
+            device = self.weights[0].value.device
         for k, v in d_.items():
-            if v is None:
+            if v is None or backend_ops.on_torch_device(v, device):
                 continue
             d_[k] = backend_ops.convert_to_tensor(v)
         if self.edge_function is not None:
@@ -986,7 +998,12 @@ def make_mlp(units, input_tensor_list, output_shape, activation="relu", **kwargs
     else:
         name = None
 
-    return keras.Model(inputs=input_tensor_list, outputs=y, name=name)
+    model = keras.Model(inputs=input_tensor_list, outputs=y, name=name)
+    if backend_ops.active_backend() == "torch" and not layernorm_last_layer:
+        from ._torch_mlp import dense_call
+
+        model._tfgnns_dense_call = dense_call(model)
+    return model
 
 
 def make_node_mlp(
