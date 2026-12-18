@@ -91,6 +91,16 @@ and filters invalid IDs twice after expansion. Test stock Torch reductions
 on unexpanded IDs. OGB runners time PyG batching and use different MPNNs
 (NNConv vs GraphNet); do not treat them as matched model evidence.
 
+### Primitive changes
+
+Concrete Torch tensors now use native scatter/index operations with padding
+rows for ignored IDs. Changing input IDs to int32 alone did not fix the gap.
+First CPU large sum/mean inference: 540/599 µs vs 514/655 µs PyG. CUDA
+mean dropped from 482 to 38 µs vs 27 µs PyG. Switched CUDA sum to an expanded
+view plus scatter_add after observing higher index_add cost; remeasure with
+GCN. Zero extrema need special care to avoid incorrect gradients from a zero
+accumulator. GCN still uses Keras directly and needs its own measured change.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative
