@@ -141,6 +141,19 @@ in update networks silently reduced a two-step recurrent GraphNetMPNN_MLP from
 names restore 42/42 (56/56 for independent cores). Check Adam state for every
 trainable variable; older Torch state dicts may lack the missing parameters.
 
+### Validation and remaining work
+
+- [Issue summary](https://github.com/mylonasc/tf_gnns/issues/13#issuecomment-7843064672).
+  Benchmark entry points and timing boundaries are in `benchmarks/README.md`.
+- CPU Torch tests (121 passed at `64bb8a4`) use `KERAS_BACKEND=torch CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=1
+  python -c 'import keras,pytest; raise SystemExit(pytest.main(["-q", "tests"]))'`.
+  Import Keras first to avoid a native Triton crash during collection in this
+  environment. TensorFlow targeted GCN, GraphNet and backend tests passed.
+  JAX CPU GCN passed with `JAX_ENABLE_X64=1`; two backend-op tests pass
+  TensorFlow EagerTensors directly to JAX and fail on `main` as well.
+- No custom kernel proposed. Remaining work before merge review: multi-shape
+  compiled workloads, global/composite update timings, and small-graph latency.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative

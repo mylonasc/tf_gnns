@@ -1,5 +1,34 @@
 # OGBG-MOLHIV Benchmark Suites
 
+## Matched Torch backend comparisons
+
+After installing the `bench` group, run from the repository root:
+
+```bash
+export KERAS_BACKEND=torch
+python -m benchmarks.torch_components --steps 20
+python -m benchmarks.torch_graphnet --steps 10
+python -m benchmarks.torch_molhiv dataset/ogbg_molhiv/raw --steps 40
+```
+
+Set `CUDA_VISIBLE_DEVICES=''` before Python starts for CPU. The first two
+commands use synthetic graphs and check matching outputs and gradients.
+`torch_components` uses native Torch references for gather/concat and PyG for
+scatter and GCN. Add `--compile --gcn-only` for a separate compilation trial.
+`torch_graphnet` uses matching Torch MLPs and PyG scatter; its three-step
+training measurement includes Adam. The MOLHIV script reads the original OGB
+CSV files, adds reverse edges and checks the first optimizer update. It uses
+`SparseGCN([64, 64], batchnorm=False, use_root_transform=False)` to match
+vanilla PyG GCN. Both use the same graph pooling, head, loss and optimizer.
+
+Times are median (IQR) microseconds over seven warmed-up windows on preloaded
+fixed batches, with CUDA synchronization at window boundaries. These measure
+steady-state model cost. The older multi-framework runners below include
+PyG batch construction in the timed step and the MPNN runner compares
+different architectures (NNConv and GraphNet).
+
+## Multi-framework runs
+
 These suites benchmark matched training-step performance across:
 
 - `tf_gnns` (Keras multi-backend paths)
