@@ -90,7 +90,8 @@ def test_public_layer_jit(cls, captures):
     assert all(a is b for a, b in zip(parameters, layer.parameters()))
 
 
-def test_fit_predict_and_reload(captures, tmp_path):
+@pytest.mark.parametrize("trainer_jit", [False, True])
+def test_fit_predict_and_reload(captures, tmp_path, trainer_jit):
     features = {
         "nodes": keras.Input((3,), name="nodes"),
         "senders": keras.Input((), dtype="int64", name="senders"),
@@ -98,7 +99,7 @@ def test_fit_predict_and_reload(captures, tmp_path):
     }
     layer = SparseGCN([8, 2], batchnorm=False, jit_compile=True)
     model = keras.Model(features, layer(features)["nodes"])
-    model.compile(optimizer="adam", loss="mse", jit_compile=False)
+    model.compile(optimizer="adam", loss="mse", jit_compile=trainer_jit)
     x = {key: val.numpy() for key, val in graph(12).items()}
     y = np.ones((12, 2), dtype="float32")
     before = model.predict(x, verbose=0)

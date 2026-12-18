@@ -38,6 +38,13 @@ Phase 4 first run: `python -m benchmarks.torch_dynamic` with Torch backend,
 RTX 4090 public `jit_compile=True` 251 µs (IQR 1.7) vs eager 282 and PyG
 301; first compiled sweep 0.495 s, one captured graph, zero breaks. CPU
 `--small`: 182 vs 196 and PyG 140 µs. Default eager remains useful on CPU.
+`f59dc68` covers three GCN layers and both encoder/process stacks. Keep
+independent decoders eager: AOTAutograd returned zeros for unused parameters
+instead of None. After splitting the decoder, CUDA Inductor matched eager
+outputs and parameter gradients for SparseGCN and recurrent MPNN across
+32/64/128 nodes. Public API tests cover hooks, training, callbacks, save/load
+and both trainer JIT settings via Dynamo. Next: public recurrent training
+throughput and specialization with normalization/dropout.
 
 - Use a fresh process with `KERAS_BACKEND=torch`. Start with seeded synthetic
   graphs and prebuilt tensors. Measure CPU eager first, then CUDA eager. Cover

@@ -29,6 +29,29 @@ steady-state model cost. The older multi-framework runners below include
 PyG batch construction in the timed step and the MPNN runner compares
 different architectures (NNConv and GraphNet).
 
+### Torch compilation through the Keras layer API
+
+Set `KERAS_BACKEND=torch` before importing Keras. Compilation is opt-in:
+
+```python
+from tf_gnns.models.gcn import SparseGCN
+
+layer = SparseGCN([32, 32], batchnorm=False, jit_compile=True)
+output = layer(graph)
+```
+
+`SparseGCNConv`, `SparseGCN`, `GCNv2`, `GraphNetMLP` and `GraphNetMPNN_MLP`
+accept this flag. The first concrete call builds eagerly; the next starts
+dynamic compilation. Keras manages weights and input conversion. The GraphNet
+encoder and process loop compile together; independent output heads stay eager
+to preserve unused gradients. Compilation has a startup cost and may specialize
+on training mode, device or dtype. Use `jit_compile=False` for short jobs.
+
+The separate Keras `model.compile(jit_compile=True)` option controls trainer
+compilation. The layer defers to an active Torch compiler. To isolate layer
+compilation in `fit`, set the trainer option to `False`. In `torch_dynamic`,
+compare the `public-jit` row with eager `tf_gnns`; `prebuilt` is diagnostic.
+
 ### Global updates and dynamic shapes
 
 `torch_globals` measures receiver aggregation alone and in a full edge, node,
