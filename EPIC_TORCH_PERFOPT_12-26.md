@@ -99,7 +99,19 @@ First CPU large sum/mean inference: 540/599 µs vs 514/655 µs PyG. CUDA
 mean dropped from 482 to 38 µs vs 27 µs PyG. Switched CUDA sum to an expanded
 view plus scatter_add after observing higher index_add cost; remeasure with
 GCN. Zero extrema need special care to avoid incorrect gradients from a zero
-accumulator. GCN still uses Keras directly and needs its own measured change.
+accumulator. [Full primitive update](https://github.com/mylonasc/tf_gnns/issues/14#issuecomment-7842833965).
+
+### GCN
+
+CPU cProfile on 100 small calls showed 2500 Keras symbolic checks; the main
+cost was dispatch and repeated adjacency preparation. Concrete float32/64
+Torch tensors now take a native path with implicit added diagonal. RTX 4090
+large GCN inference/forward+grad: 210/343 µs vs PyG 149/286 (previously
+1094/1470). CPU large inference fell to 1.79 ms; the PyG measurement varies
+substantially with allocation state. `--compile --gcn-only --steps 15`
+on CUDA triggered Dynamo's recompile limit in Keras `any_symbolic_tensors`;
+large GCN took 260/455 µs vs 215/479, slower than eager for inference.
+Next: profile factory MLP dispatch and matched GraphNet core training.
 
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.

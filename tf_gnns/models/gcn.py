@@ -5,8 +5,8 @@ This module provides:
   tensor dictionaries.
 - ``SparseGCN``: a multi-layer stack for node-level prediction.
 
-The implementation uses only ``keras.ops`` and backend facade ops from
-``tf_gnns.backend_ops`` so it works across Keras backends.
+The portable Keras path is supplemented by native indexed Torch operations
+for concrete graph tensors.
 """
 
 from __future__ import annotations
@@ -179,15 +179,20 @@ class SparseGCNConv(keras.layers.Layer):
         return keras.ops.segment_sum(scaled, row, num_nodes)
 
     def call(self, d, training=False):
-        nodes = _ensure_tensor(d["nodes"], dtype=self._feature_dtype)
-        norm_w, num_nodes, row, col = self._build_indices_and_weights(d)
-        agg = self._segment_fallback(nodes, row, col, norm_w, num_nodes)
+        out_nodes = None
+        if backend_ops.active_backend() == "torch":
+            from ._torch_gcn import project_graph
 
-        out_nodes = keras.ops.matmul(agg, self.kernel)
-        if self.root_kernel is not None:
-            out_nodes = out_nodes + keras.ops.matmul(nodes, self.root_kernel)
-        if self.bias is not None:
-            out_nodes = out_nodes + self.bias
+            out_nodes = project_graph(self, d)
+        if out_nodes is None:
+            nodes = _ensure_tensor(d["nodes"], dtype=self._feature_dtype)
+            norm_w, num_nodes, row, col = self._build_indices_and_weights(d)
+            agg = self._segment_fallback(nodes, row, col, norm_w, num_nodes)
+            out_nodes = keras.ops.matmul(agg, self.kernel)
+            if self.root_kernel is not None:
+                out_nodes = out_nodes + keras.ops.matmul(nodes, self.root_kernel)
+            if self.bias is not None:
+                out_nodes = out_nodes + self.bias
         if self.bn is not None:
             out_nodes = self.bn(out_nodes, training=training)
         if self.ln is not None:
@@ -412,7 +417,7 @@ class GCNv2(keras.layers.Layer):
         jit_compile=False,
         feature_dtype=None,
         index_dtype=None,
-        use_shortcut=True, 
+        use_shortcut=True,
         use_bias = True,
         **kwargs,
     ):
@@ -550,7 +555,7 @@ class GCNv2(keras.layers.Layer):
                     out = out.copy()
                     out["nodes"] = out["nodes"] + skip
             out_nodes = self.dropout(out["nodes"], training=training)
-            # make shortcut connections of all layers to 
+            # make shortcut connections of all layers to
             # the end layer (skip the end layer)
             if self.use_shortcut and conv_idx < (len(self.convs)-1):
                 contribution = out_nodes / len(self.convs)
