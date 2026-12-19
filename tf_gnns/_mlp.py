@@ -48,7 +48,7 @@ def dense_call(model):
                 layer, "lora_enabled", False
             ):
                 return None
-            weight = layer.kernel.value
+            weight = prim.kernel_variable(layer).value
             if not prim.compatible(x, weight):
                 return None
             if layer.activation not in (

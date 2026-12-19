@@ -42,7 +42,9 @@ def dense(layer, x):
         and not getattr(layer, "lora_enabled", False)
         and getattr(layer, "quantization_mode", None) is None
     ):
-        return activation(layer.activation, linear(x, layer.kernel, layer.bias))
+        return activation(
+            layer.activation, linear(x, kernel_variable(layer), layer.bias)
+        )
     return layer(x)
 
 
@@ -91,6 +93,12 @@ def inverse_sqrt(x, minimum):
     return ops.rsqrt(ops.maximum(x, ops.cast(minimum, x.dtype)))
 
 
+def kernel_variable(layer):
+    """Return a Dense kernel variable without repeated quantization checks."""
+    kernel = getattr(layer, "_kernel", None)
+    return kernel if kernel is not None else layer.kernel
+
+
 def linear(x, kernel, bias=None):
     if native(x):
         return linear_values(x, kernel.value, bias)
@@ -106,11 +114,15 @@ def linear_values(x, weight, bias):
 
 
 def has_hooks(layer):
-    return torch is not None and bool(
-        layer._forward_hooks
-        or layer._forward_pre_hooks
-        or layer._backward_hooks
-        or layer._backward_pre_hooks
+    if torch is None:
+        return False
+    # nn.Module stores hook registries in the instance dict; avoid __getattr__.
+    hooks = getattr(layer, "__dict__", {})
+    return bool(
+        hooks.get("_forward_hooks")
+        or hooks.get("_forward_pre_hooks")
+        or hooks.get("_backward_hooks")
+        or hooks.get("_backward_pre_hooks")
     )
 
 

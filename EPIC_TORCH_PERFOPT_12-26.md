@@ -71,6 +71,12 @@ logits and gradients passed. At 64 graphs on CUDA, eager 3.15 vs 2.62 ms;
 3.21 vs 2.70 ms. At 512 graphs JIT 2.80 vs 2.93 ms (within spread).
 Single-thread CPU 64-graph eager `--steps 4`: 7.37 vs 6.75 ms. The remaining
 small-batch gap is an optimization target, not a migration regression claim.
+A Torch profiler comparison at 64 graphs (10 steps) shows similar CUDA time
+(9.43 vs 8.95 ms self CUDA) but higher candidate CPU time (49.3 vs 45.8 ms
+self CPU), consistent with dispatch/launch overhead and the eager decoder.
+Compiling the decoder separately for inference measured 749 → 760 µs (no
+gain), so it was not adopted. Bypassing repeated Dense kernel-property and
+hook attribute lookups was neutral within benchmark noise.
 
 ### Representation and portability checks
 
