@@ -184,18 +184,45 @@ def normalize(layer, x, training):
         or not layer.built
         or has_hooks(layer)
         or x.dtype not in (torch.float32, torch.float64)
+        or getattr(layer, "activity_regularizer", None) is not None
     ):
         return layer(x, training=training)
-    if isinstance(layer, keras.layers.LayerNormalization):
+    if type(layer) is keras.layers.LayerNormalization:
+        axis = tuple(layer.axis) if isinstance(layer.axis, (list, tuple)) else (layer.axis,)
+        if getattr(layer, "rms_scaling", False) or axis not in ((-1,), (x.ndim - 1,)):
+            return layer(x, training=training)
+        gamma = layer.gamma.value if layer.gamma is not None else None
+        beta = layer.beta.value if layer.beta is not None else None
+        if (gamma is not None and not compatible(x, gamma)) or (
+            beta is not None and not compatible(x, beta)
+        ):
+            return layer(x, training=training)
         return torch.nn.functional.layer_norm(
-            x, (x.shape[-1],), layer.gamma.value, layer.beta.value, layer.epsilon
+            x, (x.shape[-1],), gamma, beta, layer.epsilon
         )
+    if (
+        type(layer) is not keras.layers.BatchNormalization
+        or x.ndim != 2
+        or layer.axis not in (-1, 1)
+        or getattr(layer, "synchronized", False)
+    ):
+        return layer(x, training=training)
     mean, variance = layer.moving_mean.value, layer.moving_variance.value
+    gamma = layer.gamma.value if layer.gamma is not None else None
+    beta = layer.beta.value if layer.beta is not None else None
+    if (
+        not compatible(x, mean)
+        or not compatible(x, variance)
+        or (gamma is not None and not compatible(x, gamma))
+        or (beta is not None and not compatible(x, beta))
+    ):
+        return layer(x, training=training)
     if training and layer.trainable:
         # Keras uses population variance for moving statistics; Torch's
         # training batch_norm instead writes an unbiased estimate.
         batch_mean = x.mean(dim=0)
-        batch_var = x.square().mean(dim=0) - batch_mean.square()
+        centered = x - batch_mean
+        batch_var = centered.square().mean(dim=0)
         with torch.no_grad():
             layer.moving_mean.assign(
                 mean * layer.momentum + batch_mean * (1 - layer.momentum)
@@ -203,14 +230,15 @@ def normalize(layer, x, training):
             layer.moving_variance.assign(
                 variance * layer.momentum + batch_var * (1 - layer.momentum)
             )
-        scale = torch.rsqrt(batch_var + layer.epsilon) * layer.gamma.value
-        return (x - batch_mean) * scale + layer.beta.value
+        inv_std = torch.rsqrt(batch_var + layer.epsilon)
+        out = centered * (inv_std * gamma if gamma is not None else inv_std)
+        return out + beta if beta is not None else out
     return torch.nn.functional.batch_norm(
         x,
         mean,
         variance,
-        layer.gamma.value,
-        layer.beta.value,
+        gamma,
+        beta,
         training=False,
         eps=layer.epsilon,
     )
