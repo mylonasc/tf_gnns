@@ -151,7 +151,7 @@ model.train_on_batch(td, y)
 
 
 @pytest.mark.skipif(not _module_available("jax"), reason="JAX is not installed")
-def test_jax_compiled_graphnet_mlp_train_on_batch_fails_same_signature():
+def test_jax_compiled_graphnet_mlp_train_on_batch_with_global():
     code = r'''
 import keras
 from tf_gnns.models.graphnet import GraphNetMLP
@@ -203,13 +203,13 @@ model.compile(
     run_eagerly=False,
     jit_compile=True,
 )
-model.train_on_batch(td, y)
+import numpy as np
+loss = model.train_on_batch(td, y)
+assert np.isfinite(loss).all()
+assert int(model.optimizer.iterations) == 1
 '''
     proc = _run(code)
-    assert proc.returncode != 0
-    combined = f"{proc.stderr}\n{proc.stdout}"
-    assert "Unable to automatically build the model" in combined
-    assert "_error_repr" in combined
+    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 @pytest.mark.skipif(not _module_available("jax"), reason="JAX is not installed")
@@ -358,7 +358,7 @@ runpy.run_path("benchmarks/ogbg_molhiv_mpnn/run_tfgnns_backend.py", run_name="__
 
 
 @pytest.mark.skipif(not _module_available("jax"), reason="JAX is not installed")
-def test_jax_eval_shape_graphindep_succeeds_but_graphnet_core_message_passing_fails():
+def test_jax_eval_shape_graphindep_and_graphnet_core_with_global():
     code = (
         r'''import keras
 import jax
@@ -388,13 +388,14 @@ gn_args = make_mlp_graphnet_functions(
 )
 gn = GraphNet(**gn_args)
 _ = gn.eval_tensor_dict(td)
-jax.eval_shape(lambda x: gn.eval_tensor_dict(x), td)
+result = jax.eval_shape(lambda x: gn.eval_tensor_dict(x), td)
+assert result["nodes"].shape == (3, 2)
+assert result["edges"].shape == (3, 2)
+assert result["global_attr"].shape == (1, 1)
 '''
     )
     proc = _run(code)
-    assert proc.returncode != 0
-    combined = f"{proc.stderr}\n{proc.stdout}"
-    assert "ConcretizationTypeError" in combined or "concrete value" in combined
+    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 @pytest.mark.skipif(not _module_available("jax"), reason="JAX is not installed")

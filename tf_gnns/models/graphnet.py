@@ -14,6 +14,44 @@ from tf_gnns.graphnet_utils import GraphNet
 from tf_gnns.lib.gt_ops import _assign_add_tensor_dict
 
 import keras
+from ._compile import compile_graph_call, split_output_step
+
+
+def _scoped_functions(scope, factory, *args, **kwargs):
+    """Keep same-named MLPs in separate encoder/core/decoder parameter paths."""
+    with keras.name_scope(scope):
+        return factory(*args, **kwargs)
+
+
+def _process_stack(layer, graph):
+    # AOTAutograd materializes zeros for unused outputs. A node-only objective
+    # must not update the last global function (likewise an edge-only objective
+    # and the last node function). Keep the final independent step outside the
+    # compiled region during training. Shared weights already participate in
+    # earlier steps, so recurrent stacks can compile the entire loop.
+    steps = len(layer.g_core_determ)
+    if not steps:
+        return layer.g_enc_determ.eval_tensor_dict(graph)
+    if (not layer._is_recurrent or steps == 1) and split_output_step(layer):
+        graph = layer._process(graph, steps - 1)
+        return _update_core(layer.g_core_determ[-1], graph, layer.is_residual)
+    return layer._process(graph, steps)
+
+
+def _update_core(core, graph, residual):
+    updated = core.eval_tensor_dict(graph)
+    if not residual:
+        return updated
+    result = dict(graph)
+    keys = ("nodes", "edges")
+    if core.global_function is not None:
+        keys += ("global_attr",)
+    for key in keys:
+        if updated.get(key) is not None:
+            result[key] = (
+                updated[key] if graph.get(key) is None else graph[key] + updated[key]
+            )
+    return result
 
 
 class GNCellMLP(keras.layers.Layer):
@@ -116,9 +154,11 @@ class GraphNetMLP(keras.layers.Layer):
         residual=True,
         aggregation_function="mean",
         *args,
+        jit_compile=False,
         **kwargs,
     ):
         super(GraphNetMLP, self).__init__(*args, **kwargs)
+        self.jit_compile = bool(jit_compile)
 
         self.aggregation_function = aggregation_function
 
@@ -141,11 +181,12 @@ class GraphNetMLP(keras.layers.Layer):
         self.is_residual = residual
         self.core_steps = core_steps
 
-        if edge_input_size is not None and node_input_size is not None:
-            self.build(edge_input_size, node_input_size)
-            self.is_built = True
-
         self.all_weights = []
+        if edge_input_size is not None and node_input_size is not None:
+            shapes = {"nodes": (None, node_input_size), "edges": (None, edge_input_size)}
+            if global_input_size is not None:
+                shapes["global_attr"] = (None, global_input_size)
+            self.build(shapes)
 
     def build(self, d_shapes):
         node_input_size, edge_input_size = d_shapes["nodes"][-1], d_shapes["edges"][-1]
@@ -163,7 +204,8 @@ class GraphNetMLP(keras.layers.Layer):
 
         if global_input_size is None:
             self.g_enc_determ = GraphNet(
-                **make_graph_to_graph_and_global_functions(
+                **_scoped_functions(
+                    "encoder", make_graph_to_graph_and_global_functions,
                     self.gi_units,
                     node_or_core_input_size=node_input_size,
                     node_or_core_output_size=self.core,
@@ -175,7 +217,8 @@ class GraphNetMLP(keras.layers.Layer):
             )
         else:
             self.g_enc_determ = GraphNet(
-                **make_graph_indep_graphnet_functions(
+                **_scoped_functions(
+                    "encoder", make_graph_indep_graphnet_functions,
                     self.gi_units,
                     node_or_core_input_size=node_input_size,
                     node_or_core_output_size=self.core,
@@ -189,8 +232,10 @@ class GraphNetMLP(keras.layers.Layer):
         for c_ in range(self.core_steps):
             if (c_ == 0) or ((not self._is_recurrent) and c_ > 0):
                 g = GraphNet(
-                    **make_full_graphnet_functions(
-                        self.core_units, node_or_core_input_size=self.core
+                    **_scoped_functions(
+                        f"core_{c_}", make_full_graphnet_functions,
+                        self.core_units, node_or_core_input_size=self.core,
+                        aggregation_function=self.aggregation_function,
                     )
                 )
 
@@ -199,7 +244,8 @@ class GraphNetMLP(keras.layers.Layer):
             )  # if it is recurrent, it's multiple times the same network.
 
         self.g_dec_determ = GraphNet(
-            **make_graph_indep_graphnet_functions(
+            **_scoped_functions(
+                "decoder", make_graph_indep_graphnet_functions,
                 self.core_units,
                 node_or_core_input_size=self.core,
                 node_or_core_output_size=self.node_output_size,
@@ -213,7 +259,7 @@ class GraphNetMLP(keras.layers.Layer):
 
         self.is_built = True
 
-        if self._is_recurrent:
+        if self._is_recurrent and g_core_determ_list:
             core_weights = g_core_determ_list[0].weights
         else:
             core_weights = []
@@ -246,21 +292,15 @@ class GraphNetMLP(keras.layers.Layer):
 
     def call(self, g_):
         """Evaluate the full encode-process-decode GraphNet pipeline."""
+        # Keep independent output heads outside AOTAutograd: unused decoder
+        # parameters must receive None, not materialized zero gradients.
+        return self.g_dec_determ.eval_tensor_dict(_process_stack(self, g_))
+
+    @compile_graph_call
+    def _process(self, g_, steps):
         g_ = self.g_enc_determ.eval_tensor_dict(g_)
-        for _gn in self.g_core_determ:
-            go_ = _gn.eval_tensor_dict(g_)
-            if self.is_residual:
-                g_next = dict(g_)
-                g_next["nodes"] = g_["nodes"] + go_["nodes"]
-                g_next["edges"] = g_["edges"] + go_["edges"]
-                if g_.get("global_attr") is not None and go_.get("global_attr") is not None:
-                    g_next["global_attr"] = g_["global_attr"] + go_["global_attr"]
-                elif go_.get("global_attr") is not None:
-                    g_next["global_attr"] = go_["global_attr"]
-                g_ = g_next
-            else:
-                g_ = go_
-        g_ = self.g_dec_determ.eval_tensor_dict(g_)
+        for i in range(steps):
+            g_ = _update_core(self.g_core_determ[i], g_, self.is_residual)
         return g_
 
 
@@ -368,9 +408,11 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         residual=True,
         aggregation_function="mean",
         *args,
+        jit_compile=False,
         **kwargs,
     ):
         super(GraphNetMPNN_MLP, self).__init__(*args, **kwargs)
+        self.jit_compile = bool(jit_compile)
         """Initialize the no-global encode-process-decode MPNN layer.
 
         Args:
@@ -410,11 +452,9 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         self.is_residual = residual
         self.core_steps = core_steps
 
-        if edge_input_size is not None and node_input_size is not None:
-            self.build(edge_input_size, node_input_size)
-            self.is_built = True
-
         self.all_weights = []
+        if edge_input_size is not None and node_input_size is not None:
+            self.build({"nodes": (None, node_input_size), "edges": (None, edge_input_size)})
 
     def build(self, d_shapes):
         """Build encoder, processor, and decoder GraphNet modules."""
@@ -424,7 +464,8 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         if self.node_output_size is None:
             self.node_output_size = node_input_size
         self.g_enc_determ = GraphNet(
-            **make_graph_indep_graphnet_functions(
+            **_scoped_functions(
+                "encoder", make_graph_indep_graphnet_functions,
                 self.gi_units,
                 node_or_core_input_size=node_input_size,
                 node_or_core_output_size=self.core,
@@ -437,6 +478,7 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         )
         g_core_determ_list = []
         core_params = {
+            "aggregation_function": self.aggregation_function,
             "node_input_size": self.core,
             "node_output_size": self.core,
             "use_global_to_edge": False,
@@ -451,14 +493,17 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
         }
         for c_ in range(self.core_steps):
             if (c_ == 0) or ((not self._is_recurrent) and c_ > 0):
-                g = GraphNet(**make_mlp_graphnet_functions(self.core_units, **core_params))
+                g = GraphNet(**_scoped_functions(
+                    f"core_{c_}", make_mlp_graphnet_functions, self.core_units, **core_params
+                ))
 
             g_core_determ_list.append(
                 g
             )  # if it is recurrent, it's multiple times the same network.
 
         self.g_dec_determ = GraphNet(
-            **make_graph_indep_graphnet_functions(
+            **_scoped_functions(
+                "decoder", make_graph_indep_graphnet_functions,
                 self.core_units,
                 node_or_core_input_size=self.core,
                 node_or_core_output_size=self.node_output_size,
@@ -471,7 +516,7 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
             )
         )
         self.is_built = True
-        if self._is_recurrent:
+        if self._is_recurrent and g_core_determ_list:
             core_weights = g_core_determ_list[0].weights
         else:
             core_weights = []
@@ -499,15 +544,11 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
 
     def call(self, g_):
         """Run the MPNN-style no-global encode-process-decode stack."""
+        return self.g_dec_determ.eval_tensor_dict(_process_stack(self, g_))
+
+    @compile_graph_call
+    def _process(self, g_, steps):
         g_ = self.g_enc_determ.eval_tensor_dict(g_)
-        for _gn in self.g_core_determ:
-            go_ = _gn.eval_tensor_dict(g_)
-            if self.is_residual:
-                g_next = dict(g_)
-                g_next["nodes"] = g_["nodes"] + go_["nodes"]
-                g_next["edges"] = g_["edges"] + go_["edges"]
-                g_ = g_next
-            else:
-                g_ = go_
-        g_ = self.g_dec_determ.eval_tensor_dict(g_)
+        for i in range(steps):
+            g_ = _update_core(self.g_core_determ[i], g_, self.is_residual)
         return g_

@@ -5,19 +5,88 @@ This module provides:
   tensor dictionaries.
 - ``SparseGCN``: a multi-layer stack for node-level prediction.
 
-The implementation uses only ``keras.ops`` and backend facade ops from
-``tf_gnns.backend_ops`` so it works across Keras backends.
+Graph algorithms are shared across backends. Low-level indexed and dense
+operations are provided by the internal primitives facade.
 """
 
 from __future__ import annotations
 
 import keras
 
+from .. import _primitives as prim
 from .. import backend_ops
+from ._compile import compile_graph_call
 
 
-def _ensure_tensor(x, dtype=None):
-    return backend_ops.convert_to_tensor(x, dtype=dtype)
+def _prepare_graph(layer, graph, nodes):
+    """Prepare topology once per forward. An added diagonal is implicit."""
+    src = prim.tensor(graph["senders"], layer._index_dtype)
+    dst = prim.tensor(graph["receivers"], layer._index_dtype)
+    # Both degree counting and message sums can saturate at hubs in low
+    # precision. Cast before gathering so repeated-source gradients also sum
+    # in float32. Respect the original compute policy at the projection.
+    acc_dtype = prim.accumulator_dtype(layer._feature_dtype)
+    weights = graph.get("edge_weights")
+    if weights is not None:
+        weights = prim.vector(weights, acc_dtype)
+    n = backend_ops.first_dim(nodes)
+    diagonal = None
+    if layer.normalize:
+        degree = (
+            prim.counts(dst, n, nodes, acc_dtype)
+            if weights is None
+            else prim.sum_rows(weights, dst, n)
+        )
+        if layer.add_self_loops:
+            degree = degree + 1
+        inv = prim.inverse_sqrt(degree, 1e-12)
+        scale = prim.rows(inv, dst) * prim.rows(inv, src)
+        weights = scale if weights is None else weights * scale
+        if layer.add_self_loops:
+            diagonal = (inv * inv)[:, None]
+    return src, dst, weights, diagonal, n, acc_dtype
+
+
+def _convolve(layer, nodes, topology, training):
+    src, dst, weights, diagonal, n, acc_dtype = topology
+    promote = acc_dtype != layer._feature_dtype
+    features = prim.tensor(nodes, acc_dtype) if promote else nodes
+    messages = prim.rows(features, src)
+    if weights is not None:
+        messages = messages * weights[:, None]
+    agg = prim.sum_rows(messages, dst, n)
+    if layer.add_self_loops:
+        agg = agg + (features * diagonal if diagonal is not None else features)
+    if promote:
+        agg = prim.tensor(agg, layer._feature_dtype)
+    result = prim.linear(agg, layer.kernel)
+    if layer.root_kernel is not None:
+        result = result + prim.linear(nodes, layer.root_kernel)
+    if layer.bias is not None:
+        result = result + layer.bias.value
+    if layer.bn is not None:
+        result = prim.normalize(layer.bn, result, training)
+    if layer.ln is not None:
+        result = prim.normalize(layer.ln, result, training)
+    return prim.activation(layer.activation, result)
+
+
+def _shared_topology(convs, graph):
+    """Use child Keras calls for build, hooks and non-uniform policies."""
+    first = convs[0]
+    if not prim.can_inline(graph["nodes"], first._feature_dtype):
+        return None
+    for conv in convs:
+        if (
+            not conv.built
+            or prim.has_hooks(conv)
+            or conv.normalize != first.normalize
+            or conv.add_self_loops != first.add_self_loops
+            or conv._feature_dtype != first._feature_dtype
+            or conv._index_dtype != first._index_dtype
+        ):
+            return None
+    return _prepare_graph(first, graph, graph["nodes"])
 
 
 class SparseGCNConv(keras.layers.Layer):
@@ -85,9 +154,7 @@ class SparseGCNConv(keras.layers.Layer):
     def _index_dtype(self):
         if self.index_dtype is not None:
             return self.index_dtype
-        if backend_ops.active_backend() == "torch":
-            return "int64"
-        return "int32"
+        return prim.index_dtype()
 
     def build(self, input_shape):
         node_dim = int(input_shape["nodes"][-1])
@@ -131,72 +198,12 @@ class SparseGCNConv(keras.layers.Layer):
 
         super().build(input_shape)
 
-    def _build_indices_and_weights(self, d):
-        senders = keras.ops.cast(_ensure_tensor(d["senders"]), self._index_dtype)
-        receivers = keras.ops.cast(_ensure_tensor(d["receivers"]), self._index_dtype)
-
-        # Prefer static shape to avoid symbolic/meta scalar issues in some
-        # backends (notably Keras torch during tracing/build).
-        static_num_nodes = getattr(d["nodes"], "shape", [None])[0]
-        if static_num_nodes is not None:
-            num_nodes = int(static_num_nodes)
-        else:
-            num_nodes = keras.ops.cast(keras.ops.shape(d["nodes"])[0], self._index_dtype)
-
-        if "edge_weights" in d and d["edge_weights"] is not None:
-            weights = _ensure_tensor(d["edge_weights"], dtype=self._feature_dtype)
-            weights = keras.ops.reshape(weights, (-1,))
-        else:
-            weights = keras.ops.ones_like(keras.ops.cast(senders, self._feature_dtype))
-
-        row = receivers
-        col = senders
-
-        if self.add_self_loops:
-            diag = keras.ops.arange(num_nodes, dtype=self._index_dtype)
-            row = keras.ops.concatenate([row, diag], axis=0)
-            col = keras.ops.concatenate([col, diag], axis=0)
-            loop_w = keras.ops.ones_like(keras.ops.cast(diag, self._feature_dtype))
-            weights = keras.ops.concatenate([weights, loop_w], axis=0)
-
-        if self.normalize:
-            deg = keras.ops.segment_sum(weights, row, num_nodes)
-            deg = keras.ops.maximum(deg, keras.ops.ones_like(deg) * 1e-12)
-            inv_sqrt_deg = keras.ops.rsqrt(deg)
-            norm_w = (
-                weights
-                * keras.ops.take(inv_sqrt_deg, row, axis=0)
-                * keras.ops.take(inv_sqrt_deg, col, axis=0)
-            )
-        else:
-            norm_w = weights
-
-        return norm_w, num_nodes, row, col
-
-    def _segment_fallback(self, nodes, row, col, norm_w, num_nodes):
-        gathered = keras.ops.take(nodes, col, axis=0)
-        scaled = gathered * keras.ops.expand_dims(norm_w, axis=-1)
-        return keras.ops.segment_sum(scaled, row, num_nodes)
-
+    @compile_graph_call
     def call(self, d, training=False):
-        nodes = _ensure_tensor(d["nodes"], dtype=self._feature_dtype)
-        norm_w, num_nodes, row, col = self._build_indices_and_weights(d)
-        agg = self._segment_fallback(nodes, row, col, norm_w, num_nodes)
-
-        out_nodes = keras.ops.matmul(agg, self.kernel)
-        if self.root_kernel is not None:
-            out_nodes = out_nodes + keras.ops.matmul(nodes, self.root_kernel)
-        if self.bias is not None:
-            out_nodes = out_nodes + self.bias
-        if self.bn is not None:
-            out_nodes = self.bn(out_nodes, training=training)
-        if self.ln is not None:
-            out_nodes = self.ln(out_nodes)
-        if self.activation is not None:
-            out_nodes = self.activation(out_nodes)
-
+        nodes = prim.tensor(d["nodes"], self._feature_dtype)
+        topology = _prepare_graph(self, d, nodes)
         out = d.copy()
-        out["nodes"] = out_nodes
+        out["nodes"] = _convolve(self, nodes, topology, training)
         return out
 
 
@@ -261,8 +268,7 @@ class SparseGCN(keras.layers.Layer):
         layernorm: Whether each ``SparseGCNConv`` applies LayerNormalization to
             node features after message/root aggregation and before activation.
             Must not be enabled at the same time as ``batchnorm``.
-        jit_compile: Flag forwarded to ``SparseGCNConv`` for backend-specific
-            compiled execution behavior.
+        jit_compile: Compile the entire Torch stack after the first eager call.
         residual: If ``True``, add residual node skip-connections between
             hidden layers when feature dimensions match. Residual links are not
             applied on the final layer.
@@ -270,6 +276,8 @@ class SparseGCN(keras.layers.Layer):
             learnable linear projection on residual paths when hidden feature
             dimensions do not match. Projection is only used for hidden layers
             (not the final output layer).
+        use_root_transform: Include a separate root projection in each layer.
+            Set to False for vanilla GCN with self-loops.
         feature_dtype: Optional dtype override for feature tensors and weights.
         index_dtype: Optional dtype override for graph index tensors.
         **kwargs: Forwarded to ``keras.layers.Layer``.
@@ -296,6 +304,7 @@ class SparseGCN(keras.layers.Layer):
         residual_projection=False,
         feature_dtype=None,
         index_dtype=None,
+        use_root_transform=True,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -309,6 +318,7 @@ class SparseGCN(keras.layers.Layer):
             raise ValueError("hidden_units must contain at least one layer width")
 
         self.dropout = keras.layers.Dropout(dropout_rate)
+        self.jit_compile = bool(jit_compile)
         self.feature_dtype = feature_dtype
         self.index_dtype = index_dtype
         self.batchnorm = bool(batchnorm)
@@ -328,11 +338,11 @@ class SparseGCN(keras.layers.Layer):
                 SparseGCNConv(
                     units=width,
                     activation=conv_activation,
+                    use_root_transform=use_root_transform,
                     add_self_loops=add_self_loops,
                     normalize=normalize,
                     batchnorm=self.batchnorm,
                     layernorm=self.layernorm,
-                    jit_compile=jit_compile,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
                     name=f"sparse_gcn_conv_{i}",
@@ -350,6 +360,7 @@ class SparseGCN(keras.layers.Layer):
             else:
                 self.residual_projections.append(None)
 
+    @compile_graph_call
     def call(self, d, training=False):
         """Apply stacked sparse graph convolutions.
 
@@ -362,23 +373,27 @@ class SparseGCN(keras.layers.Layer):
         Returns:
             Graph tensor-dict with transformed ``nodes``.
         """
-        out = d
+        topology = _shared_topology(self.convs, d)
+        out = d.copy()
         for i, conv in enumerate(self.convs):
             prev_nodes = out["nodes"]
-            out = conv(out, training=training)
+            if topology is None:
+                out = conv(out, training=training)
+            else:
+                out["nodes"] = _convolve(conv, prev_nodes, topology, training)
             if self.residual and i < len(self.convs) - 1:
                 skip = prev_nodes
                 if prev_nodes.shape[-1] != out["nodes"].shape[-1]:
                     proj = self.residual_projections[i]
                     if proj is not None:
-                        skip = proj(skip)
+                        skip = prim.dense(proj, skip)
                     else:
                         skip = None
                 if skip is not None:
                     out = out.copy()
                     out["nodes"] = out["nodes"] + skip
             if i < len(self.convs) - 1:
-                out_nodes = self.dropout(out["nodes"], training=training)
+                out_nodes = prim.dropout(self.dropout, out["nodes"], training)
                 out = out.copy()
                 out["nodes"] = out_nodes
         return out
@@ -403,8 +418,8 @@ class GCNv2(keras.layers.Layer):
         num_layers=3,
         add_self_loops=True,
         normalize=True,
-        residual = True,
-        residual_projection = True,
+        residual=True,
+        residual_projection=True,
         batchnorm=True,
         layernorm=False,
         input_dropout_rate=0.0,
@@ -412,8 +427,8 @@ class GCNv2(keras.layers.Layer):
         jit_compile=False,
         feature_dtype=None,
         index_dtype=None,
-        use_shortcut=True, 
-        use_bias = True,
+        use_shortcut=True,
+        use_bias=True,
         **kwargs,
     ):
         """Initializes a tunedGNN-style multi-layer GCN stack.
@@ -454,8 +469,7 @@ class GCNv2(keras.layers.Layer):
             input_dropout_rate: Dropout probability applied once on input node
                 features before the first hidden layer.
             dropout_rate: Dropout probability applied after each hidden layer.
-            jit_compile: Backend hint for compiled execution in lower-level
-                ops where supported.
+            jit_compile: Compile the Torch stack after the first eager call.
             feature_dtype: Optional floating-point dtype used for feature
                 computations and trainable weights.
             index_dtype: Optional integer dtype used for graph indices.
@@ -484,6 +498,7 @@ class GCNv2(keras.layers.Layer):
         if int(num_layers) < 1:
             raise ValueError("num_layers must be >= 1")
         self.use_shortcut = use_shortcut
+        self.jit_compile = bool(jit_compile)
         self.hidden_units = int(hidden_units)
         self.output_units = int(output_units)
         self.num_layers = int(num_layers)
@@ -505,11 +520,10 @@ class GCNv2(keras.layers.Layer):
                     use_root_transform=False,
                     batchnorm=batchnorm,
                     layernorm=layernorm,
-                    jit_compile=jit_compile,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
                     name=f"gcnv2_conv_{i}",
-                    use_bias=self.use_bias
+                    use_bias=self.use_bias,
                 )
             )
             if self.residual and self.residual_projection:
@@ -530,18 +544,23 @@ class GCNv2(keras.layers.Layer):
             name="gcnv2_head",
         )
 
+    @compile_graph_call
     def call(self, d, training=False):
+        topology = _shared_topology(self.convs, d)
         out = d.copy()
-        out["nodes"] = self.input_dropout(out["nodes"], training=training)
+        out["nodes"] = prim.dropout(self.input_dropout, out["nodes"], training)
         if self.use_shortcut:
             shortcut = None
         for conv_idx, conv in enumerate(self.convs):
             prev_nodes = out["nodes"]
-            out = conv(out, training=training)
+            if topology is None:
+                out = conv(out, training=training)
+            else:
+                out["nodes"] = _convolve(conv, prev_nodes, topology, training)
             if self.residual:
                 if self.residual_projection:
                     proj = self.residual_projections[conv_idx]
-                    skip = proj(prev_nodes)
+                    skip = prim.dense(proj, prev_nodes)
                 else:
                     skip = prev_nodes
                     if prev_nodes.shape[-1] != out["nodes"].shape[-1]:
@@ -549,10 +568,10 @@ class GCNv2(keras.layers.Layer):
                 if skip is not None:
                     out = out.copy()
                     out["nodes"] = out["nodes"] + skip
-            out_nodes = self.dropout(out["nodes"], training=training)
-            # make shortcut connections of all layers to 
+            out_nodes = prim.dropout(self.dropout, out["nodes"], training)
+            # make shortcut connections of all layers to
             # the end layer (skip the end layer)
-            if self.use_shortcut and conv_idx < (len(self.convs)-1):
+            if self.use_shortcut and conv_idx < (len(self.convs) - 1):
                 contribution = out_nodes / len(self.convs)
                 if shortcut is None:
                     shortcut = contribution
@@ -562,7 +581,7 @@ class GCNv2(keras.layers.Layer):
             out["nodes"] = out_nodes
 
         if self.use_shortcut and shortcut is not None:
-            out['nodes'] = out['nodes'] + shortcut
+            out["nodes"] = out["nodes"] + shortcut
         out = out.copy()
-        out["nodes"] = self.head(out["nodes"])
+        out["nodes"] = prim.dense(self.head, out["nodes"])
         return out

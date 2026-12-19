@@ -54,6 +54,111 @@ def test_torch_backend_graphtuple_to_tensor_dict_is_backend_tensors():
         assert backend_ops.is_tensor(value), f"{key} is not a backend tensor"
 
 
+def test_custom_cell_matches_keras_functional_layers(monkeypatch):
+    import torch
+
+    from tf_gnns.models.graphnet import GNCellMLP
+
+    data, _ = _make_td(with_global=False)
+    data.pop("global_attr", None)
+    cell = GNCellMLP(8, core_size=8, activation="tanh", layernorm_last_layer=True)
+    actual = cell(data)["nodes"]
+    for fn in (cell.gn_core.edge_function, cell.gn_core.node_function):
+        monkeypatch.setattr(fn, "_tfgnns_dense_call", None)
+    expected = cell(data)["nodes"]
+    params = tuple(cell.parameters())
+    upstream = torch.randn_like(actual)
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-4)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, params, upstream),
+        torch.autograd.grad(expected, params, upstream),
+        atol=2e-4, rtol=2e-4,
+    )
+
+
+@pytest.mark.parametrize("with_global", [False, True])
+def test_core_aggregation_is_used_even_with_isolated_nodes(with_global):
+    import torch
+
+    from tf_gnns.models.graphnet import GraphNetMLP, GraphNetMPNN_MLP
+
+    td, _ = _make_td(with_global=with_global)
+    cls = GraphNetMLP if with_global else GraphNetMPNN_MLP
+    model = cls(units=8, aggregation_function="mean_max_min_sum")
+    out = model(td)
+    assert torch.isfinite(out["nodes"]).all()
+    core = model.g_core_determ[0]
+    pooled = core.edge_aggregation_function_seg(td["edges"], td["receivers"], 4)
+    assert pooled.shape == (4, 8)
+    torch.testing.assert_close(pooled[0], torch.zeros_like(pooled[0]))
+
+
+def test_independent_global_reducers_match_graph_tuple_and_dict():
+    import torch
+
+    from tf_gnns.graphnet_utils import make_full_graphnet_functions
+
+    td, gt = _make_td(with_global=True)
+    net = GraphNet(**make_full_graphnet_functions(
+        8, 2, aggregation_function="mean", node_to_global_aggr_fn="mean_max",
+        edge_to_global_aggr_fn="mean_max_min_sum",
+    ))
+    widths = {x.name: x.shape[-1] for x in net.global_function.inputs}
+    assert widths["node_state_agg"] == 4
+    assert widths["edge_state_agg"] == 8
+    actual = net.eval_tensor_dict(td)["global_attr"]
+    expected = net.graph_tuple_eval(gt).global_attr
+    torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("recurrent", [False, True])
+def test_mpnn_optimizer_sees_all_parameters(recurrent):
+    import torch
+
+    from tf_gnns.models.graphnet import GraphNetMPNN_MLP
+
+    td, _ = _make_td(with_global=False)
+    model = GraphNetMPNN_MLP(units=8, core_steps=2, recurrent=recurrent)
+    out = model(td)
+    assert {id(p) for p in model.parameters()} == {
+        id(v.value) for v in model.trainable_variables
+    }
+    optimizer = torch.optim.Adam(model.parameters())
+    (out["nodes"].sum() + out["edges"].sum()).backward()
+    optimizer.step()
+    for v in model.trainable_variables:
+        assert v.value in optimizer.state, v.path
+
+
+def test_factory_mlp_uses_live_parameters_and_honors_hooks():
+    import torch
+
+    td, _ = _make_td(with_global=False)
+    gn = GraphNet(**make_mlp_graphnet_functions(
+        8, node_input_size=2, edge_input_size=2, node_output_size=2, edge_output_size=2
+    ))
+    weights = [v.value for v in gn.weights]
+    def evaluate():
+        result = gn.eval_tensor_dict(td)["nodes"]
+        return result, torch.autograd.grad(result.sum(), weights)
+
+    initial, _ = evaluate()
+    with torch.no_grad():
+        gn.node_function.get_layer("dense_3").bias.value.add_(1)
+    actual = evaluate()
+    torch.testing.assert_close(actual[0], initial + 1)
+    seen = []
+    handles = [model.register_forward_hook(lambda *args: seen.append(True))
+               for model in (gn.edge_function, gn.node_function)]
+    try:
+        expected = evaluate()
+    finally:
+        for handle in handles:
+            handle.remove()
+    assert len(seen) == 2
+    torch.testing.assert_close(actual, expected)
+
+
 def test_torch_backend_eval_tensor_dict_matches_graph_tuple_eval():
     td, gt = _make_td(with_global=True)
     gn_args = make_mlp_graphnet_functions(
