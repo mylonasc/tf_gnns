@@ -9,6 +9,66 @@ Prefer portable Keras 3 changes, then stock Torch. Custom kernels are out of
 scope unless the maintainers approve a separate follow-up based on a measured
 gap that the stock options cannot close.
 
+## Current implementation plan
+
+Use `477ce2d` as the optimized reference. First close the coverage gaps in
+[#18](https://github.com/mylonasc/tf_gnns/issues/18), then use those measurements
+to restore one implementation per GNN architecture in
+[#19](https://github.com/mylonasc/tf_gnns/issues/19). Primitive experiments can
+start in parallel; measure each affected architecture before replacing its path.
+
+### Phase 5 — remaining architecture experiments (#18)
+
+The findings below are partial. A correctness test does not establish performance
+coverage. Check each row only after linking results or documenting exclusions.
+
+| Status | Architecture | Evidence already available | Remaining experiment |
+| --- | --- | --- | --- |
+| Open | `GraphIndep`, `GNCellMLP` | Functional tests | Time standalone transforms and single-step blocks with/without globals, varied feature widths, custom activations and layer normalization. Separate object conversion, `GraphTuple` and tensor-dict costs where supported. |
+| Open | `SparseGCNConv` | Vanilla timings, weighted-edge gradient tests | Isolate root projection, weighted vs unweighted, existing/added self-loops, normalization and projection order. Include trainable edge weights. |
+| Open | `SparseGCN`, `GCNv2` | Plain and stateful stacks, dynamic inputs, MOLHIV GCN | Vary depth and width, residuals with/without projection, shortcuts, head, input/interlayer dropout and normalization. Measure fallback paths including hooks, frozen layers and supported precision policies. |
+| Open | `GraphNet` | Mean and composite global profiles | Isolate all seven reducer modes, independent global overrides and broadcasts, supplied vs generated globals, optional/custom updates and irregular receiver distributions. |
+| Open | `GraphNetMPNN_MLP`, `GraphNetMLP` | Synthetic recurrent mean, independent sum and global composite Adam steps | Hold reducer fixed while varying shared/independent cores, residuals, zero/one/many steps and mixed widths. Compare partial/joint losses and real MOLHIV batches against matching Torch MLPs + PyG scatter, not the NNConv runner. |
+
+- [ ] Run representative cases on CPU/CUDA, eager and public JIT, fixed and
+  rotating sizes. Include tiny/large graphs, hubs, empty graphs/neighborhoods,
+  duplicate edges, non-contiguous inputs and supported feature/index dtypes.
+- [ ] Validate outputs, gradients (including `None`), optimizer and running
+  state, stochastic training, inference, callbacks and checkpoint round-trips.
+  Record unsupported combinations explicitly rather than inferring parity.
+- [ ] Publish per-case commit, command, environment, timings/spread, startup,
+  memory, graph breaks and links in #18. Update this table after each batch.
+
+### Phase 6 — backend-agnostic restoration (#19)
+
+1. **Define the boundary.** Inventory `backend_ops.py`, `_torch_gcn.py`,
+   `_torch_mlp.py` and `_compile.py`. Keep message passing, topology policy,
+   recurrence and residual logic in shared model code. Keep Keras responsible
+   for variables, serialization, hooks, RNG and state; isolate compilation policy.
+2. **Benchmark portable formulations first.** Compare `keras.ops.segment_sum`
+   with additive `scatter_update` for valid IDs, other gather/reduction layouts,
+   and functional/stateless Keras execution. A single-thread CPU pilot at
+   N=4096/E=32768/D=64 measured 17.4/1.05/0.50 ms for segment sum, scatter
+   update and the optimized facade respectively. Reproduce on CUDA and under
+   compilation; verify duplicate, empty and out-of-range semantics separately.
+3. **Specialize only measured gaps.** Extend the existing facade, using
+   `keras.Operation` where symbolic shape/dtype inference is needed. Compare
+   wrapper overhead on concrete tensors. Start with gather and segment
+   sum/mean/min/max, then shared composite reductions and sparse multiplication
+   if justified. Default to portable Keras ops; dispatch to stock Torch only
+   inside primitives. Track upstream Keras fixes that could remove each override.
+4. **Migrate incrementally.** Start with one `SparseGCNConv` and one no-global
+   block, then stacks, normalized training, factory MLPs and global/recurrent
+   models. Compare portable, optimized and migrated implementations with the
+   same inputs and weights. Retire `_torch_gcn.py` and `_torch_mlp.py` only as
+   their coverage and performance checks pass. Log blockers against #19.
+5. **Acceptance.** Run TensorFlow, JAX and Torch correctness suites and the
+   phase 5 matrix through public Keras APIs. Proposed target: within 5% of
+   `477ce2d` or faster on representative end-to-end medians. Repeat noisy or
+   5–10% slower cases; resolve regressions above 10% before retiring a path.
+   Review memory and compilation cost independently. Publish results and
+   remaining exceptions in #19 and the parent issue before merge cleanup.
+
 ## Profiling ladder
 
 | Step | Workload and comparison | What to isolate |
@@ -43,8 +103,8 @@ independent decoders eager: AOTAutograd returned zeros for unused parameters
 instead of None. After splitting the decoder, CUDA Inductor matched eager
 outputs and parameter gradients for SparseGCN and recurrent MPNN across
 32/64/128 nodes. Public API tests cover hooks, training, callbacks, save/load
-and both trainer JIT settings via Dynamo. Next: public recurrent training
-throughput and specialization with normalization/dropout.
+and both trainer JIT settings via Dynamo. See the later MPNN and stateful
+training results for follow-up measurements.
 
 - Use a fresh process with `KERAS_BACKEND=torch`. Start with seeded synthetic
   graphs and prebuilt tensors. Measure CPU eager first, then CUDA eager. Cover
@@ -177,8 +237,8 @@ trainable variable; older Torch state dicts may lack the missing parameters.
   environment. TensorFlow targeted GCN, GraphNet and backend tests passed.
   JAX CPU GCN passed with `JAX_ENABLE_X64=1`; two backend-op tests pass
   TensorFlow EagerTensors directly to JAX and fail on `main` as well.
-- No custom kernel proposed. Remaining work before merge review: multi-shape
-  compiled workloads, global/composite update timings, and small-graph latency.
+- No custom kernel proposed. The phase 5 matrix and phase 6 acceptance
+  criteria above track remaining work before merge review.
 
 ### Global and composite baseline
 
