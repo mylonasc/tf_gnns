@@ -328,7 +328,8 @@ class SparseGCN(keras.layers.Layer):
         if not hidden_units:
             raise ValueError("hidden_units must contain at least one layer width")
 
-        self.dropout = keras.layers.Dropout(dropout_rate)
+        child_dtype = feature_dtype if feature_dtype is not None else self.dtype_policy
+        self.dropout = keras.layers.Dropout(dropout_rate, dtype=child_dtype)
         self.jit_compile = bool(jit_compile)
         self.feature_dtype = feature_dtype
         self.index_dtype = index_dtype
@@ -356,6 +357,7 @@ class SparseGCN(keras.layers.Layer):
                     layernorm=self.layernorm,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
+                    dtype=self.dtype_policy,
                     name=f"sparse_gcn_conv_{i}",
                 )
             )
@@ -364,7 +366,7 @@ class SparseGCN(keras.layers.Layer):
                     keras.layers.Dense(
                         width,
                         use_bias=False,
-                        dtype=feature_dtype,
+                        dtype=child_dtype,
                         name=f"sparse_gcn_residual_proj_{i}",
                     )
                 )
@@ -517,8 +519,9 @@ class GCNv2(keras.layers.Layer):
         self.residual = bool(residual)
         self.residual_projection = bool(residual_projection)
         self.use_bias = use_bias
-        self.input_dropout = keras.layers.Dropout(input_dropout_rate)
-        self.dropout = keras.layers.Dropout(dropout_rate)
+        child_dtype = feature_dtype if feature_dtype is not None else self.dtype_policy
+        self.input_dropout = keras.layers.Dropout(input_dropout_rate, dtype=child_dtype)
+        self.dropout = keras.layers.Dropout(dropout_rate, dtype=child_dtype)
 
         self.convs = []
         self.residual_projections = []
@@ -534,6 +537,7 @@ class GCNv2(keras.layers.Layer):
                     layernorm=layernorm,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
+                    dtype=self.dtype_policy,
                     name=f"gcnv2_conv_{i}",
                     use_bias=self.use_bias,
                 )
@@ -543,7 +547,7 @@ class GCNv2(keras.layers.Layer):
                     keras.layers.Dense(
                         self.hidden_units,
                         use_bias=True,
-                        dtype=feature_dtype,
+                        dtype=child_dtype,
                         name=f"gcnv2_residual_proj_{i}",
                     )
                 )
@@ -552,7 +556,7 @@ class GCNv2(keras.layers.Layer):
         self.head = keras.layers.Dense(
             self.output_units,
             activation=None,
-            dtype=feature_dtype,
+            dtype=child_dtype,
             name="gcnv2_head",
         )
 

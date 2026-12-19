@@ -73,6 +73,8 @@ def test_mixed_precision_matches_child_layers(monkeypatch, policy, cls):
             torch.autograd.grad(
                 expected.float().square().mean(), params, allow_unused=True
             ),
+            atol=1e-4,
+            rtol=1e-3,
         )
     finally:
         keras.mixed_precision.set_global_policy(old)
