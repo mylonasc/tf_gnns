@@ -29,6 +29,23 @@ def on_model_device(value, device):
     )
 
 
+def to_model_device(value, device):
+    """Convert a graph field to a backend tensor on the model's Torch device."""
+    if value is None or on_model_device(value, device):
+        return value
+    if device is not None and isinstance(value, torch.Tensor):
+        return value if value.is_meta else value.to(device)
+    tensor = convert_to_tensor(value)
+    if (
+        device is not None
+        and isinstance(tensor, torch.Tensor)
+        and not tensor.is_meta
+        and tensor.device != device
+    ):
+        return tensor.to(device)
+    return tensor
+
+
 def _torch_rows(values, indices):
     return (
         torch is not None

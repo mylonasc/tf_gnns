@@ -728,9 +728,7 @@ class GraphNet:
         d_ = {k: v for k, v in d.items() if k in expected_keys}
         device = backend_ops.model_device(self.weights)
         for k, v in d_.items():
-            if v is None or backend_ops.on_model_device(v, device):
-                continue
-            d_[k] = backend_ops.convert_to_tensor(v)
+            d_[k] = backend_ops.to_model_device(v, device)
         if self.edge_function is not None:
             new_edges = self.edge_block(**d_)
             d_["edges"] = new_edges

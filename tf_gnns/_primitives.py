@@ -29,8 +29,21 @@ def can_inline(x, dtype):
     )
 
 
-def vector(x, dtype):
-    x = tensor(x, dtype)
+def variable_device(var):
+    if torch is None or var is None:
+        return None
+    value = var.value
+    return value.device if isinstance(value, torch.Tensor) and not value.is_meta else None
+
+
+def match_device(x, ref):
+    if native(x) and native(ref) and not x.is_meta and not ref.is_meta and x.device != ref.device:
+        return x.to(ref.device)
+    return x
+
+
+def vector(x, dtype, device=None):
+    x = tensor(x, dtype, device=device)
     return x.reshape(-1) if native(x) else ops.reshape(x, (-1,))
 
 
@@ -39,23 +52,35 @@ def dense(layer, x):
         layer.built
         and not has_hooks(layer)
         and can_inline(x, layer.compute_dtype)
+        and x.ndim == 2
+        and getattr(x, "_keras_mask", None) is None
+        and getattr(layer, "activity_regularizer", None) is None
         and not getattr(layer, "lora_enabled", False)
         and getattr(layer, "quantization_mode", None) is None
     ):
-        return activation(
-            layer.activation, linear(x, kernel_variable(layer), layer.bias)
-        )
+        weight = kernel_variable(layer).value
+        bias = layer.bias
+        if compatible(x, weight) and (bias is None or compatible(x, bias.value)):
+            return activation(layer.activation, linear_values(x, weight, bias))
     return layer(x)
 
 
-def tensor(x, dtype):
+def tensor(x, dtype, device=None):
     if (
         native(x)
         and isinstance(dtype, str)
         and dtype in ("float32", "float64", "float16", "bfloat16", "int32", "int64")
     ):
-        return x.to(getattr(torch, dtype))
-    return ops.convert_to_tensor(x, dtype=dtype)
+        target = getattr(torch, dtype)
+        if device is None or x.is_meta:
+            return x if x.dtype == target else x.to(target)
+        if x.dtype == target and x.device == device:
+            return x
+        return x.to(device=device, dtype=target)
+    out = ops.convert_to_tensor(x, dtype=dtype)
+    if device is not None and native(out) and not out.is_meta and out.device != device:
+        return out.to(device=device)
+    return out
 
 
 def rows(x, ids):
