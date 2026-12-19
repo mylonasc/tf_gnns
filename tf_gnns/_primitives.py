@@ -72,10 +72,17 @@ def sum_rows(values, ids, n):
     return ops.segment_sum(values, ids, n)
 
 
-def counts(ids, n, like):
+def accumulator_dtype(dtype):
+    return "float32" if dtype in ("float16", "bfloat16") else dtype
+
+
+def counts(ids, n, like, dtype):
     if native(like):
-        return like.new_zeros(n).scatter_add_(0, ids.long(), like.new_ones(ids.shape))
-    return ops.segment_sum(ops.ones_like(ids, dtype=like.dtype), ids, n)
+        dtype = getattr(torch, dtype) if isinstance(dtype, str) else dtype
+        return like.new_zeros(n, dtype=dtype).scatter_add_(
+            0, ids.long(), like.new_ones(ids.shape, dtype=dtype)
+        )
+    return ops.segment_sum(ops.ones_like(ids, dtype=dtype), ids, n)
 
 
 def inverse_sqrt(x, minimum):

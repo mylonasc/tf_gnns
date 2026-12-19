@@ -11,6 +11,16 @@ gap that the stock options cannot close.
 
 ## Current implementation plan
 
+### Mixed precision and skew (#18)
+
+On an RTX 4090 a unit-weight 8192-edge hub with a unit projection should
+return ~90.5 after normalization. FP16 returned 64, BF16 returned 16, and
+zero-weight edges without self-loops produced NaNs in FP16. Promote degree,
+gather and message accumulation to float32 before casting back for projection.
+Both mixed policies now return 90.5 and finite zero outputs; repeated-source
+gradients match the analytical result. 34 Torch and 15 each TensorFlow/JAX GCN
+tests passed on CPU. `benchmarks.torch_skew` tracks the performance/memory cost.
+
 ### First migration checkpoint
 
 `a5acc9b` adds `python -m benchmarks.torch_architectures` and `--reductions

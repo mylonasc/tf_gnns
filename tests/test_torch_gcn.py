@@ -8,6 +8,39 @@ from tf_gnns.models.gcn import SparseGCN, SparseGCNConv
 pytestmark = pytest.mark.skipif(keras.backend.backend() != "torch", reason="Torch only")
 
 
+@pytest.mark.parametrize("policy", ["mixed_float16", "mixed_bfloat16"])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_hub_mixed_precision_and_empty_degree(policy, weighted):
+    import torch
+
+    # Repeated endpoint sums hit the unit increment limit in both low-precision
+    # formats. The second receiver is isolated, and sender 1 has only its loop.
+    e = 8192
+    layer = SparseGCNConv(
+        1, dtype=policy, use_bias=False, batchnorm=False, use_root_transform=False
+    )
+    g = dict(
+        nodes=torch.ones(2, 1, requires_grad=True),
+        senders=torch.ones(e, dtype=torch.long),
+        receivers=torch.zeros(e, dtype=torch.long),
+    )
+    if weighted:
+        g["edge_weights"] = torch.ones(e, requires_grad=True)
+    layer(g)
+    layer.kernel.assign([[1.0]])
+    result = layer(g)["nodes"]
+    assert result.dtype == getattr(torch, policy.removeprefix("mixed_"))
+    expected = e / (e + 1) ** 0.5
+    assert result[0].item() == pytest.approx(expected + 1 / (e + 1), rel=0.004)
+    result.sum().backward()
+    assert g["nodes"].grad[1].item() == pytest.approx(expected + 1, rel=0.004)
+    if weighted:
+        assert torch.isfinite(g["edge_weights"].grad).all()
+    layer.add_self_loops = False
+    g["edge_weights"] = torch.zeros(e)
+    torch.testing.assert_close(layer(g)["nodes"], torch.zeros_like(result))
+
+
 @pytest.mark.parametrize("frozen", [False, True])
 def test_stack_training_matches_keras_batchnorm_and_dropout(frozen):
     import torch

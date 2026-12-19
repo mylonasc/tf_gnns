@@ -16,7 +16,7 @@
       "name": "GCNv2",
       "returns": "",
       "signature": "GCNv2(hidden_units, output_units, num_layers=3, add_self_loops=True, normalize=True, residual=True, residual_projection=True, batchnorm=True, layernorm=False, input_dropout_rate=0.0, dropout_rate=0.0, jit_compile=False, feature_dtype=None, index_dtype=None, use_shortcut=True, use_bias=True, **kwargs)",
-      "source": "tf_gnns/models/gcn.py:394",
+      "source": "tf_gnns/models/gcn.py:402",
       "summary": "High-level GCN stack matching tunedGNN's OGB-Arxiv recipe.",
       "topic": "gcn"
     },
@@ -196,7 +196,7 @@
       "name": "SparseGCN",
       "returns": "A tensor-dict with updated ``nodes`` and preserved graph structure keys.",
       "signature": "SparseGCN(hidden_units, output_units=None, activation='relu', dropout_rate=0.0, add_self_loops=True, normalize=True, batchnorm=True, layernorm=False, jit_compile=False, residual=False, residual_projection=False, feature_dtype=None, index_dtype=None, use_root_transform=True, **kwargs)",
-      "source": "tf_gnns/models/gcn.py:202",
+      "source": "tf_gnns/models/gcn.py:210",
       "summary": "Multi-layer sparse GCN stack for node-level representations.",
       "topic": "gcn"
     },
@@ -206,7 +206,7 @@
       "name": "SparseGCNConv",
       "returns": "",
       "signature": "SparseGCNConv(units, activation=None, use_bias=True, add_self_loops=True, normalize=True, use_root_transform=True, batchnorm=True, layernorm=False, jit_compile=False, feature_dtype=None, index_dtype=None, **kwargs)",
-      "source": "tf_gnns/models/gcn.py:84",
+      "source": "tf_gnns/models/gcn.py:92",
       "summary": "Single sparse GCN convolution layer.",
       "topic": "gcn"
     }

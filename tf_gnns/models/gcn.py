@@ -22,14 +22,18 @@ def _prepare_graph(layer, graph, nodes):
     """Prepare topology once per forward. An added diagonal is implicit."""
     src = prim.tensor(graph["senders"], layer._index_dtype)
     dst = prim.tensor(graph["receivers"], layer._index_dtype)
+    # Both degree counting and message sums can saturate at hubs in low
+    # precision. Cast before gathering so repeated-source gradients also sum
+    # in float32. Respect the original compute policy at the projection.
+    acc_dtype = prim.accumulator_dtype(layer._feature_dtype)
     weights = graph.get("edge_weights")
     if weights is not None:
-        weights = prim.vector(weights, layer._feature_dtype)
+        weights = prim.vector(weights, acc_dtype)
     n = backend_ops.first_dim(nodes)
     diagonal = None
     if layer.normalize:
         degree = (
-            prim.counts(dst, n, nodes)
+            prim.counts(dst, n, nodes, acc_dtype)
             if weights is None
             else prim.sum_rows(weights, dst, n)
         )
@@ -40,17 +44,21 @@ def _prepare_graph(layer, graph, nodes):
         weights = scale if weights is None else weights * scale
         if layer.add_self_loops:
             diagonal = (inv * inv)[:, None]
-    return src, dst, weights, diagonal, n
+    return src, dst, weights, diagonal, n, acc_dtype
 
 
 def _convolve(layer, nodes, topology, training):
-    src, dst, weights, diagonal, n = topology
-    messages = prim.rows(nodes, src)
+    src, dst, weights, diagonal, n, acc_dtype = topology
+    promote = acc_dtype != layer._feature_dtype
+    features = prim.tensor(nodes, acc_dtype) if promote else nodes
+    messages = prim.rows(features, src)
     if weights is not None:
         messages = messages * weights[:, None]
     agg = prim.sum_rows(messages, dst, n)
     if layer.add_self_loops:
-        agg = agg + (nodes * diagonal if diagonal is not None else nodes)
+        agg = agg + (features * diagonal if diagonal is not None else features)
+    if promote:
+        agg = prim.tensor(agg, layer._feature_dtype)
     result = prim.linear(agg, layer.kernel)
     if layer.root_kernel is not None:
         result = result + prim.linear(nodes, layer.root_kernel)
