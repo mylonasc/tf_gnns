@@ -77,6 +77,40 @@ def test_mpnn_explicit_widths_match_lazy_build(steps, with_global):
     torch.testing.assert_close(built(data), expected)
 
 
+@pytest.mark.parametrize("objective", ["nodes", "edges"])
+def test_partial_loss_preserves_unused_core_weights(monkeypatch, objective):
+    import torch
+
+    original = torch.compile
+    monkeypatch.setattr(
+        torch, "compile", lambda fn, **kw: original(fn, backend="aot_eager", **kw)
+    )
+    data = graph(7)
+    data.update(
+        edges=torch.randn(7, 2),
+        global_attr=torch.randn(2, 3),
+        global_reps_for_nodes=torch.zeros(7, dtype=torch.long),
+        global_reps_for_edges=torch.zeros(7, dtype=torch.long),
+    )
+    model = GraphNetMLP(units=4, core_steps=2, recurrent=False, jit_compile=True)
+    first = model(data)
+    opt = torch.optim.Adam(model.parameters())
+    # Populate momentum so zero gradients would actually change the weights.
+    sum(first[k].sum() for k in ("nodes", "edges", "global_attr")).backward()
+    opt.step()
+    opt.zero_grad(set_to_none=True)
+    last = model.g_core_determ[-1]
+    unused = list(last.global_function.weights)
+    if objective == "edges":
+        unused.extend(last.node_function.weights)
+    before = [v.value.detach().clone() for v in unused]
+    model(data)[objective].sum().backward()
+    assert all(v.value.grad is None for v in unused)
+    opt.step()
+    for v, old in zip(unused, before):
+        torch.testing.assert_close(v.value, old, atol=0, rtol=0)
+
+
 @pytest.mark.parametrize(
     "cls", [SparseGCNConv, SparseGCN, GCNv2, GraphNetMLP, GraphNetMPNN_MLP]
 )

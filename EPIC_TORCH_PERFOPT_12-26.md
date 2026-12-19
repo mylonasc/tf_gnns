@@ -215,6 +215,18 @@ Validation at 3245e65: 127 Torch tests, 29 targeted TensorFlow tests, native
 JAX CPU checks for all three composites including empty groups, and CUDA
 output/gradient parity in both benchmark scripts passed.
 
+### General MPNN training (#17)
+
+- `ada697c` fixes explicit input-width constructors and zero-step recurrent
+  stacks. Both now match lazy builds, including parameter registration.
+- A node-only loss on independent global cores exposed another AOTAutograd
+  zero-vs-None mismatch for the final global function. Keep the last independent
+  update eager under autograd; verify node/edge objectives after priming Adam
+  momentum. Multi-step shared cores can still compile the full loop.
+- CUDA four-way global reductions produce gradients as large as 91k. Repeated
+  eager runs alone failed pointwise 2e-4 tolerance on 9–55 entries. Relative
+  gradient L2 discrepancy was 0.7–1.5e-6 eager/eager and 0.3–1.8e-6 eager/JIT.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative

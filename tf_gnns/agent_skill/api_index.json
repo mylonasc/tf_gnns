@@ -26,7 +26,7 @@
       "name": "GNCellMLP",
       "returns": "",
       "signature": "GNCellMLP(gn_mlp_units, core_size=None, node_output_size=None, edge_output_size=None, global_output_size=None, aggregation_function='mean', *args, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:26",
+      "source": "tf_gnns/models/graphnet.py:60",
       "summary": "Single GraphNet processing block implemented with MLPs.",
       "topic": "graphnets"
     },
@@ -46,7 +46,7 @@
       "name": "GraphIndep",
       "returns": "",
       "signature": "GraphIndep(units_out, gn_mlp_units=[], node_output_size=None, edge_output_size=None, global_output_size=None, activation='relu', *args, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:287",
+      "source": "tf_gnns/models/graphnet.py:310",
       "summary": "Graph-independent block with optional global input handling.",
       "topic": "graphnets"
     },
@@ -66,7 +66,7 @@
       "name": "GraphNetMLP",
       "returns": "",
       "signature": "GraphNetMLP(units=32, core_units=None, core_size=None, gi_units=None, core_steps=1, edge_input_size=None, node_input_size=None, global_input_size=None, edge_output_size=None, node_output_size=None, global_output_size=None, recurrent=False, residual=True, aggregation_function='mean', *args, jit_compile=False, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:106",
+      "source": "tf_gnns/models/graphnet.py:140",
       "summary": "Encode-process-decode GraphNet model implemented with MLPs.",
       "topic": "graphnets"
     },
@@ -76,7 +76,7 @@
       "name": "GraphNetMPNN_MLP",
       "returns": "",
       "signature": "GraphNetMPNN_MLP(units=32, core_units=None, core_size=None, gi_units=None, core_steps=1, edge_input_size=None, node_input_size=None, edge_output_size=None, node_output_size=None, recurrent=False, residual=True, aggregation_function='mean', *args, jit_compile=False, **kwargs)",
-      "source": "tf_gnns/models/graphnet.py:373",
+      "source": "tf_gnns/models/graphnet.py:396",
       "summary": "MLP-based MPNN without graph-level global state updates.",
       "topic": "graphnets"
     },

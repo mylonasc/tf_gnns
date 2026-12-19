@@ -23,6 +23,40 @@ def _scoped_functions(scope, factory, *args, **kwargs):
         return factory(*args, **kwargs)
 
 
+def _process_stack(layer, graph):
+    # AOTAutograd materializes zeros for unused outputs. A node-only objective
+    # must not update the last global function (likewise an edge-only objective
+    # and the last node function). Keep the final independent step outside the
+    # compiled region during training. Shared weights already participate in
+    # earlier steps, so recurrent stacks can compile the entire loop.
+    steps = len(layer.g_core_determ)
+    if not steps:
+        return layer.g_enc_determ.eval_tensor_dict(graph)
+    if layer.jit_compile and keras.backend.backend() == "torch":
+        import torch
+
+        if torch.is_grad_enabled() and (not layer._is_recurrent or steps == 1):
+            graph = layer._process(graph, steps - 1)
+            return _update_core(layer.g_core_determ[-1], graph, layer.is_residual)
+    return layer._process(graph, steps)
+
+
+def _update_core(core, graph, residual):
+    updated = core.eval_tensor_dict(graph)
+    if not residual:
+        return updated
+    result = dict(graph)
+    keys = ("nodes", "edges")
+    if core.global_function is not None:
+        keys += ("global_attr",)
+    for key in keys:
+        if updated.get(key) is not None:
+            result[key] = (
+                updated[key] if graph.get(key) is None else graph[key] + updated[key]
+            )
+    return result
+
+
 class GNCellMLP(keras.layers.Layer):
     """Single GraphNet processing block implemented with MLPs.
 
@@ -263,24 +297,13 @@ class GraphNetMLP(keras.layers.Layer):
         """Evaluate the full encode-process-decode GraphNet pipeline."""
         # Keep independent output heads outside AOTAutograd: unused decoder
         # parameters must receive None, not materialized zero gradients.
-        return self.g_dec_determ.eval_tensor_dict(self._process(g_))
+        return self.g_dec_determ.eval_tensor_dict(_process_stack(self, g_))
 
     @compile_graph_call
-    def _process(self, g_):
+    def _process(self, g_, steps):
         g_ = self.g_enc_determ.eval_tensor_dict(g_)
-        for _gn in self.g_core_determ:
-            go_ = _gn.eval_tensor_dict(g_)
-            if self.is_residual:
-                g_next = dict(g_)
-                g_next["nodes"] = g_["nodes"] + go_["nodes"]
-                g_next["edges"] = g_["edges"] + go_["edges"]
-                if g_.get("global_attr") is not None and go_.get("global_attr") is not None:
-                    g_next["global_attr"] = g_["global_attr"] + go_["global_attr"]
-                elif go_.get("global_attr") is not None:
-                    g_next["global_attr"] = go_["global_attr"]
-                g_ = g_next
-            else:
-                g_ = go_
+        for i in range(steps):
+            g_ = _update_core(self.g_core_determ[i], g_, self.is_residual)
         return g_
 
 
@@ -524,18 +547,11 @@ class GraphNetMPNN_MLP(keras.layers.Layer):
 
     def call(self, g_):
         """Run the MPNN-style no-global encode-process-decode stack."""
-        return self.g_dec_determ.eval_tensor_dict(self._process(g_))
+        return self.g_dec_determ.eval_tensor_dict(_process_stack(self, g_))
 
     @compile_graph_call
-    def _process(self, g_):
+    def _process(self, g_, steps):
         g_ = self.g_enc_determ.eval_tensor_dict(g_)
-        for _gn in self.g_core_determ:
-            go_ = _gn.eval_tensor_dict(g_)
-            if self.is_residual:
-                g_next = dict(g_)
-                g_next["nodes"] = g_["nodes"] + go_["nodes"]
-                g_next["edges"] = g_["edges"] + go_["edges"]
-                g_ = g_next
-            else:
-                g_ = go_
+        for i in range(steps):
+            g_ = _update_core(self.g_core_determ[i], g_, self.is_residual)
         return g_
