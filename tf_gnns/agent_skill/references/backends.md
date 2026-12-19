@@ -4,9 +4,9 @@ Read this when choosing TensorFlow, Torch, or JAX Keras backends.
 
 ## How It Works
 
-tf_gnns uses Keras 3 and a small `tf_gnns.backend_ops` facade for backend-portable tensor operations. The backend is selected at the Keras level before importing tf_gnns model layers. TensorFlow is the primary tested backend; Torch and JAX are supported for portability smoke tests.
+tf_gnns uses Keras 3 and narrow primitive facades (`tf_gnns.backend_ops`, `tf_gnns._primitives`, `tf_gnns._mlp`) for backend-portable tensor operations. The backend is selected via `KERAS_BACKEND` before importing Keras or tf_gnns model layers. TensorFlow, PyTorch, and JAX are supported through shared algorithm implementations.
 
-Application-level compilation uses `@tf.function` wrapping the model call, not internal changes. All tf_gnns layers are standard Keras `Layer` subclasses and work with any Keras backend.
+Compilation is opt-in per backend: `@tf.function` on TensorFlow, `jit_compile=True` on GCN and GraphNet layers on PyTorch (`SparseGCNConv`, `SparseGCN`, `GCNv2`, `GraphNetMLP`, `GraphNetMPNN_MLP`), and `jax.jit` on JAX. All tf_gnns layers are standard Keras `Layer` subclasses.
 
 **Tensor dictionary format** (plain `dict` of tensors):
 
@@ -25,10 +25,9 @@ Application-level compilation uses `@tf.function` wrapping the model call, not i
 
 ## Decision Guide
 
-- **Standard use, full feature support?** → TensorFlow backend
-- **Eager debugging, tight loop?** → TensorFlow (eager mode without `@tf.function`)
-- **PyTorch ecosystem integration?** → Torch backend (limited tf_gnns feature coverage)
-- **XLA compilation?** → JAX backend or TF `@tf.function(jit_compile=True)`
+- **Standard TensorFlow workflow?** → TensorFlow backend (`@tf.function` for compiled graphs)
+- **PyTorch ecosystem / GPU training / `torch.compile`?** → Torch backend (matched or faster than PyG on batched/dynamic GCN and parity on large GraphNet/MPNN workloads; pass `jit_compile=True` to opt into layer-level Torch compilation)
+- **XLA compilation?** → JAX backend (`jax.jit`) or TF `@tf.function(jit_compile=True)`
 
 ## Parameter Key Facts
 
@@ -37,14 +36,14 @@ Application-level compilation uses `@tf.function` wrapping the model call, not i
 | `@tf.function` | Wraps model call for tracing/compilation | Call the wrapper **twice** (1st traces, 2nd runs compiled) | `jit_compile=True` may fail on GPU |
 | `training` | Passed to Keras layers | Must be explicit; controls dropout/batchnorm | Same in GCN layers |
 | `global_attr` | Optional global features | Requires `global_reps_for_nodes` and `global_reps_for_edges` when present | — |
-| `GraphNetMLP` | Portable model class | Works with any Keras backend | `GraphNetMPNN_MLP` for no-global |
+| `jit_compile` | Opt-in Torch layer compilation (`torch.compile`) on GCN/GraphNet layers | No-op on TF/JAX; first compiled call incurs startup overhead | `SparseGCN`, `GCNv2`, `GraphNetMLP`, `GraphNetMPNN_MLP` |
 
 ## Boundaries & Gotchas
 
 1. **`@tf.function(jit_compile=True)` may fail on GPU** with certain ops (e.g., `Rsqrt` XLA JIT). Use `jit_compile=False` or eager mode as fallback.
 2. **Backend must be set before importing Keras-heavy modules.** Changing it after import has no effect.
 3. **`tf.concat` requires `axis`.** `tf.concat([a, b])` raises TypeError in TF 2.21.
-4. **Torch/JAX paths are for portability.** Full tf_gnns feature coverage is only tested on TensorFlow.
+4. **Torch small-batch/single-graph caveat:** Batched GCN, dynamic GCN, and large GraphNet/MPNN workloads reach parity with or outperform PyG, while small-batch MPNN (e.g., 64 MOLHIV graphs: ~14% slower compiled) and single-graph CPU eager calls retain modest dispatch overhead (see `benchmarks/README.md`).
 
 ## Minimal Skeleton
 
@@ -73,9 +72,8 @@ assert "global_attr" not in out
 
 - `tf_gnns` uses Keras 3 and a small `tf_gnns.backend_ops` facade for backend-portable tensor operations.
 - Choose a Keras backend before importing Keras-heavy modules.
-- TensorFlow is the broadest tested backend for the full package and examples.
-- Torch and JAX paths are intended for backend portability smoke tests and compatible Keras operations.
-- TensorFlow graph compilation should be applied at the application level with `tf.function`, not by changing `tf_gnns` internals.
+- TensorFlow, PyTorch, and JAX share one algorithm implementation per model family; on PyTorch, opt-in layer `jit_compile=True` compiles GCN and GraphNet stacks behind standard `layer(graph)` calls.
+- On TensorFlow, apply graph compilation at the application level with `@tf.function`, not by changing `tf_gnns` internals.
 
 ## Output Contract
 
