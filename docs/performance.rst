@@ -38,12 +38,69 @@ PyTorch Backend Measurement Matrix
 ----------------------------------
 
 All timings below were recorded on an RTX 4090 GPU and Intel Core i7-13700F CPU
-(single-threaded CPU runs), Python 3.11, Keras 3.14.1, PyTorch 2.12.0, and
-PyTorch Geometric (PyG) 2.8.1. Values are warmed-up steady-state medians over
-seven windows on prebuilt tensors with CUDA synchronization at window
-boundaries; first-sweep compilation/startup (typically 0.35–3 s depending on
-workload and cache) is excluded. Ratios below ``1.00`` mean ``tf_gnns`` is
-faster than the matched reference.
+(single-threaded CPU runs), Python 3.11, Keras 3.14.1, JAX 0.10.1, TensorFlow
+2.21.0, PyTorch 2.12.0, and PyTorch Geometric (PyG) 2.8.1. Values are warmed-up
+steady-state medians over seven windows on prebuilt tensors with CUDA
+synchronization at window boundaries; first-sweep compilation/startup (typically
+0.35–3 s depending on workload and cache) is excluded.
+
+Cross-Framework Compiled GPU Training
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Summary:** The fastest way to run GraphNets/MPNNs and GCNs on GPU—regardless
+of framework—is whole-step XLA compilation via ``tf_gnns`` on **JAX
+(``jax.jit``)** or **TensorFlow (``@tf.function(jit_compile=True)``)**, reaching
+**63–108 us/step** for MOLHIV GCNs and **0.54–1.03 ms/step** for 3-step
+recurrent encode-process-decode MPNNs by fusing message passing, MLPs, and Adam
+into a single compiled GPU execution. Within PyTorch, compiling the full
+training step with ``torch.compile(mode="reduce-overhead")`` (Inductor + CUDA
+graphs) reduces ``tf_gnns`` MPNN training to **1.20–1.24 ms/step**.
+
+.. list-table:: Cross-framework compiled CUDA training (OGBG-MOLHIV, forward + backward + Adam)
+   :header-rows: 1
+   :widths: 22 26 12 12 14 14
+
+   * - Framework / Backend
+     - Compilation mode
+     - GCN (64)
+     - GCN (512)
+     - MPNN (64)
+     - MPNN (512)
+   * - ``tf_gnns`` (JAX)
+     - ``jax.jit`` (whole-step XLA GPU)
+     - **62.6 us**
+     - **106.9 us**
+     - **0.54 ms**
+     - 1.03 ms
+   * - ``tf_gnns`` (TensorFlow)
+     - ``@tf.function(jit_compile=True)`` (whole-step XLA GPU)
+     - 133.4 us
+     - 108.2 us
+     - 0.73 ms
+     - **0.97 ms**
+   * - ``tf_gnns`` (PyTorch)
+     - ``torch.compile(mode="reduce-overhead")`` (full-step CUDA graphs)
+     - 876 us
+     - 802 us
+     - 1.20 ms
+     - 1.24 ms
+   * - ``tf_gnns`` (PyTorch)
+     - Eager (GCN) / public layer ``jit_compile=True`` (MPNN)
+     - 819 us
+     - 839 us
+     - 2.60 ms
+     - 2.80 ms
+   * - PyG / Torch+PyG ref
+     - PyG eager (GCN) / ``torch.compile`` model-only (MPNN)
+     - 941 us
+     - 957 us
+     - 2.29 ms
+     - 2.93 ms
+
+Detailed PyTorch vs PyG Matrix
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Ratios below ``1.00`` mean ``tf_gnns`` is faster than the matched reference.
 
 .. list-table:: Matched steady-state Torch benchmarks (from ``benchmarks/README.md``)
    :header-rows: 1

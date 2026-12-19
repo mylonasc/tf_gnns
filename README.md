@@ -205,28 +205,47 @@ See the OGBN-Arxiv examples:
 
 ## Performance
 
-From initial tests, TensorFlow performance with tensor dictionaries matches or exceeds `deepmind/graph_nets`.
+Across Keras 3 backends, `tf_gnns` uses a single backend-agnostic model implementation with no custom CUDA/Triton kernels. On PyTorch, it matches or outperforms PyTorch Geometric on batched GCNs, dynamic-shape GCNs, stateful BatchNorm/dropout GCNs, and large GraphNet/MPNN workloads; remaining gaps are limited to small-batch MPNNs and tiny single-graph CPU eager calls.
 
-On the PyTorch backend (`KERAS_BACKEND=torch`), `tf_gnns` keeps a single backend-agnostic algorithm implementation per model with stock Torch indexed/dense primitives behind narrow internal facades (no custom CUDA/Triton kernels) and opt-in layer-level `jit_compile=True`. Matched steady-state benchmarks (RTX 4090 / Intel i7-13700F 1-thread CPU, Keras 3.14.1, Torch 2.12.0, PyG 2.8.1, prebuilt tensors, compilation startup excluded) show:
+**Fastest way to run GraphNets/MPNNs & GCNs (regardless of framework):** whole-step XLA GPU compilation via `tf_gnns` on **JAX (`jax.jit`)** or **TensorFlow (`@tf.function(jit_compile=True)`)** achieves the lowest step times (**63–108 µs/step** for MOLHIV GCNs; **0.54–1.03 ms/step** for 3-step recurrent encode-process-decode MPNNs), fusing message passing, MLPs, and Adam into a single compiled GPU execution. Within PyTorch, full-step **`torch.compile(mode="reduce-overhead")`** (CUDA graphs) cuts `tf_gnns` MPNN training to **1.20–1.24 ms/step**.
 
-| Workload | Mode / device | `tf_gnns` | Reference | Ratio | Verdict |
-| --- | --- | ---: | ---: | ---: | --- |
-| MOLHIV GCN training, 64 graphs (2×64 + Adam) | eager, CUDA | 819 µs/step | PyG 941 µs/step | 0.87× | Faster |
-| MOLHIV GCN training, 512 graphs | eager, CUDA | 839 µs/step | PyG 957 µs/step | 0.88× | Faster |
-| MOLHIV GCN training, 64 graphs | eager, CPU (1 thread) | 1075 µs/step | PyG 1319 µs/step | 0.82× | Faster |
-| Dynamic 2-layer GCN inference (rotating 64–4096 nodes) | public JIT, CUDA | 251 µs | PyG eager 300 µs | 0.84× | Faster (1 graph, 0 breaks) |
-| Stateful `SparseGCN` (BatchNorm + 25% dropout, 2048 nodes) | public JIT, CUDA | 0.88 ms/step | pre-opt 4.09 ms/step | 0.22× | 1 graph, 0 breaks |
-| GraphNet 3 recurrent steps + Adam (4096 nodes / 32768 edges) | eager, CUDA | 2.28 ms/step | Torch MLPs + PyG scatter 2.16 ms/step | 1.05× | Parity |
-| Full global GraphNet (4-way aggregation, large graph) | compiled, CUDA | 350 µs infer / 1088 µs fwd+grad | reference 333 / 1016 µs | 1.05–1.07× | Near parity |
-| MOLHIV MPNN training, 512 graphs (3 recurrent steps + Adam) | public JIT, CUDA | 2.80 ms/step | compiled ref 2.93 ms/step | 0.96× | Parity / faster |
-| MOLHIV MPNN training, 64 graphs | public JIT, CUDA | 2.60 ms/step | compiled ref 2.29 ms/step | 1.14× | Slower (small-batch overhead) |
-| Single-graph MOLHIV GCN inference (1 graph) | eager, CPU (1 thread) | 205 µs | PyG 156 µs | 1.31× | Slower (tiny-graph dispatch) |
+<details>
+<summary>Cross-framework compiled GPU training benchmarks (GCN &amp; Encode-Process-Decode MPNN)</summary>
 
-**Known caveats:**
-- **Small-batch MPNN & tiny single-graph CPU calls:** 64-graph MOLHIV MPNN training is ~14% slower compiled (~20% eager) than a matched Torch-MLP + PyG-scatter reference due to CPU dispatch overhead and keeping the decoder eager during training to preserve absent (`None`) gradients for unused output heads; larger batches (512 graphs) are at parity.
-- **Input representation:** On CPU (small GraphNet), prepared tensor dicts (~151 µs) and `GraphTuple` evaluation (~150 µs) are far faster than object `Graph` evaluation (~7.6 ms); reuse prepared tensor dicts in training loops.
+Matched OGBG-MOLHIV training steps (forward + backward + Adam, steady-state median on RTX 4090, Keras 3.14.1, JAX 0.10.1, TensorFlow 2.21.0, PyTorch 2.12.0, PyG 2.8.1; preloaded 64- and 512-graph batches, compilation startup excluded):
 
-See `benchmarks/README.md` for the complete measurement matrix (including mixed precision and segment primitives) and reproduction commands.
+| Framework / Backend | Compilation mode | GCN (64 graphs) | GCN (512 graphs) | Encode-Process-Decode MPNN (64 graphs) | Encode-Process-Decode MPNN (512 graphs) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `tf_gnns` (JAX) | `jax.jit` (whole-step XLA GPU) | **62.6 µs** | **106.9 µs** | **0.54 ms** | 1.03 ms |
+| `tf_gnns` (TensorFlow) | `@tf.function(jit_compile=True)` (whole-step XLA GPU) | 133.4 µs | 108.2 µs | 0.73 ms | **0.97 ms** |
+| `tf_gnns` (PyTorch) | `torch.compile(mode="reduce-overhead")` (full-step CUDA graphs) | 876 µs | 802 µs | 1.20 ms | 1.24 ms |
+| `tf_gnns` (PyTorch) | Eager (GCN) / public layer `jit_compile=True` (MPNN) | 819 µs | 839 µs | 2.60 ms | 2.80 ms |
+| PyG / Torch+PyG ref | PyG eager (GCN) / `torch.compile` model-only (MPNN) | 941 µs | 957 µs | 2.29 ms | 2.93 ms |
+
+*Workloads:* 2×64 vanilla GCN (`SparseGCN`, pooling + linear + BCE + Adam) and 3-step recurrent residual encode-process-decode MPNN (`GraphNetMPNN_MLP`, width 32, real bond features, joint node/edge readout + BCE + Adam). Note that XLA and Torch CUDA-graph rows compile the full training step (including Adam), whereas the layer-JIT and PyG reference rows keep loss/optimizer outside compiled regions.
+
+</details>
+
+<details>
+<summary>PyTorch vs PyG parity breakdown &amp; caveats</summary>
+
+Steady-state medians on RTX 4090 / i7-13700F (1-thread CPU), same environment as above (full matrix and reproduction commands in `benchmarks/README.md`):
+
+| Workload | Mode / device | `tf_gnns` | Reference | Ratio |
+| --- | --- | ---: | ---: | ---: |
+| MOLHIV GCN training (64 / 512 graphs) | eager, CUDA | 819 / 839 µs | PyG 941 / 957 µs | 0.87–0.88× (faster) |
+| MOLHIV GCN training (64 graphs) | eager, CPU | 1075 µs | PyG 1319 µs | 0.82× (faster) |
+| Dynamic 2-layer GCN (rotating 64–4096 nodes) | public JIT, CUDA | 251 µs | PyG eager 300 µs | 0.84× (1 graph, 0 breaks) |
+| Stateful `SparseGCN` (BN + 25% dropout, 2048 nodes) | public JIT, CUDA | 0.88 ms/step | pre-opt 4.09 ms/step | 0.22× (1 graph, 0 breaks) |
+| Large GraphNet (3 recurrent steps + Adam, 4096/32768) | eager, CUDA | 2.28 ms/step | Torch+PyG 2.16 ms/step | 1.05× (parity) |
+| Full global GraphNet (4-way agg, large graph) | compiled, CUDA | 350 µs infer | Torch+PyG 333 µs | 1.05× (near parity) |
+| MOLHIV MPNN training (512 graphs) | public JIT, CUDA | 2.80 ms/step | compiled ref 2.93 ms/step | 0.96× (parity/faster) |
+| MOLHIV MPNN training (64 graphs) | eager / public JIT, CUDA | 3.15 / 2.60 ms | ref 2.62 / 2.29 ms | 1.20 / 1.14× (small-batch gap) |
+| Single-graph MOLHIV GCN inference (1 graph) | eager, CPU | 205 µs | PyG 156 µs | 1.31× (tiny-graph dispatch) |
+
+*Caveats:* Small-batch MPNN overhead (~14% compiled / ~20% eager at 64 graphs) comes from CPU dispatch and keeping the decoder eager during training so unused output heads receive `None` gradients under partial losses; reuse prepared tensor dicts (~151 µs) or `GraphTuple` (~150 µs) rather than object `Graph` (~7.6 ms) in hot loops.
+
+</details>
 
 # Publications using `tf_gnns`
 The library has been used so far in the following publications:
