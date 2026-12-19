@@ -62,6 +62,16 @@ roundoff. Check both maximum and L2 gradient error per parameter tensor against
 `2e-4 + 5e-5 * reference_norm` (using the corresponding norm). Forward checks
 and other gradients use elementwise absolute and relative tolerances of `2e-4`.
 
+Known limitation (accepted for the first merge): at small batch sizes such as
+64 MOLHIV graphs, public MPNN training remains roughly 15–20% slower eager and
+about 14% slower compiled than the matched Torch MLPs + PyG scatter reference,
+mainly from CPU dispatch/launch overhead and the eager decoder. The decoder
+is kept outside AOTAutograd during training so unused output-head parameters
+receive absent (`None`) gradients rather than materialized zeros. Revisit if
+Keras/Torch compilation gains reliable unused-parameter gradient semantics, or
+if whole-network compiled MPNNs become dominant. Larger batches are at parity
+in the current benchmarks (512 graphs compiled: 2.80 vs 2.93 ms).
+
 ### Torch compilation through the Keras layer API
 
 Set `KERAS_BACKEND=torch` before importing Keras. Compilation is opt-in:
