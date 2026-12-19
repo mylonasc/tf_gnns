@@ -550,128 +550,26 @@ class GraphNet:
             return self.graph_tuple_eval(graph)
 
     def graph_tuple_eval(self, tf_graph_tuple: GraphTuple):
-        # This method parallels what the deepmind library does for faster batched computation.
-        # The `tf_graph_tuple` contains edge, nodes, n_edges, n_nodes, senders (indices), receivers (indices) and optionally a global variable (first dimension n_graphs).
-        # * the "edges" and "nodes" are already stacked into a single tensor
-        # * If .from_node or .to_node tensors are needed for the edge computations they are gathered according to the senders and receivers tensors.
-        # * the edge function uses the edge state, (optionally) the sender nodes, (optionally) the receiver nodes.
-        # * the edge function outputs are aggregated according to the "receivers" tensor to yield the messages.
-        #
-        # Global state can also be supplied as an argument (if the edge and/or node functions use it)
-        #
-        # Arguments:
-        #  tf_graph_tuple : a GraphTuple object (i.e. a dictionary containing tensors) containing nodes, edges and their connectivity for multiple graphs.
-        #
-        # Outputs:
-        #  A
-
-        tf_graph_tuple.nodes = backend_ops.convert_to_tensor(tf_graph_tuple.nodes)
-        tf_graph_tuple.edges = backend_ops.convert_to_tensor(tf_graph_tuple.edges)
-        if tf_graph_tuple.global_attr is not None:
-            tf_graph_tuple.global_attr = backend_ops.convert_to_tensor(
-                tf_graph_tuple.global_attr
+        """Use the tensor-dict implementation and update only features in place."""
+        gt = tf_graph_tuple
+        fields = dict(
+            nodes=gt.nodes, edges=gt.edges, senders=gt.senders,
+            receivers=gt.receivers, global_attr=gt.global_attr,
+        )
+        # Avoid constructing device tensors for unused batch metadata.
+        if (self.global_function is not None
+                or EdgeInput.GLOBAL_STATE.value in self.edge_input_dict
+                or NodeInput.GLOBAL_STATE.value in self.node_input_dict):
+            fields.update(
+                global_reps_for_nodes=gt._global_reps_for_nodes,
+                global_reps_for_edges=gt._global_reps_for_edges,
+                n_nodes=gt.n_nodes,
             )
-
-        # if the graph is not graph_indep compute the edge-messages with the aggregator.
-
-        # 1) compute the edge functions
-        edge_inputs = {}
-        if EdgeInput.EDGE_STATE.value in self.edge_input_dict.keys():
-            v = tf_graph_tuple.edges
-            edge_inputs.update({EdgeInput.EDGE_STATE.value: v})
-
-        if EdgeInput.SENDER_NODE_STATE.value in self.edge_input_dict.keys():
-            v = backend_ops.gather(tf_graph_tuple.nodes, tf_graph_tuple.senders, axis=0)
-            edge_inputs.update({EdgeInput.SENDER_NODE_STATE.value: v})
-
-        if EdgeInput.RECEIVER_NODE_STATE.value in self.edge_input_dict.keys():
-            v = backend_ops.gather(
-                tf_graph_tuple.nodes, tf_graph_tuple.receivers, axis=0
-            )
-            edge_inputs.update({EdgeInput.RECEIVER_NODE_STATE.value: v})
-
-        if EdgeInput.GLOBAL_STATE.value in self.edge_input_dict.keys():
-            edge_reps = tf_graph_tuple._global_reps_for_edges
-            # edge_reps = []
-            # for k, e in enumerate(tf_graph_tuple.n_edges):
-            #    edge_reps.extend([k]*e)
-            edge_inputs.update(
-                {
-                    EdgeInput.GLOBAL_STATE.value: backend_ops.gather(
-                        tf_graph_tuple.global_attr, edge_reps, axis=0
-                    )
-                }
-            )
-
-        tf_graph_tuple.edges = self.edge_function(edge_inputs)
-
-        # 2) Aggregate the messages (unsorted segment sums etc):
-        node_inputs = {}
-        if NodeInput.EDGE_AGG_STATE.value in self.node_input_dict.keys():
-            if self.has_seg_aggregator_node_to_edge:
-                max_seq = backend_ops.first_dim(tf_graph_tuple.nodes)
-                edge_to_nodes_messages = self.edge_aggregation_function_seg(
-                    tf_graph_tuple.edges, tf_graph_tuple.receivers, max_seq
-                )
-            else:
-                raise Exception("Not Implemented!")
-            node_inputs.update({NodeInput.EDGE_AGG_STATE.value: edge_to_nodes_messages})
-
-        # 3) Compute node function:
-        if NodeInput.NODE_STATE.value in self.node_input_dict.keys():
-            node_inputs.update({NodeInput.NODE_STATE.value: tf_graph_tuple.nodes})
-
-        if NodeInput.GLOBAL_STATE.value in self.node_input_dict.keys():
-            node_reps = tf_graph_tuple._global_reps_for_nodes
-            node_inputs.update(
-                {
-                    NodeInput.GLOBAL_STATE.value: backend_ops.gather(
-                        tf_graph_tuple.global_attr, node_reps
-                    )
-                }
-            )
-
-        tf_graph_tuple.nodes = self.node_function(node_inputs)
-
-        # 4) Global computation:
-        # Aggregate edges to global:
-        global_inputs = {}
-        if GlobalInput.EDGE_AGG_STATE.value in self.global_input_dict.keys():
-            if (
-                self.has_seg_aggregator_node_to_edge
-            ):  # <- same aggregator for edges-to-nodes and edges-to-global.
-                edges_to_global_messages = self.edge_to_global_segment(
-                    tf_graph_tuple.edges,
-                    tf_graph_tuple._global_reps_for_edges,
-                    tf_graph_tuple.n_graphs,
-                )
-                global_inputs.update(
-                    {GlobalInput.EDGE_AGG_STATE.value: edges_to_global_messages}
-                )
-            else:
-                raise Exception("Not Implemented!")
-
-        if GlobalInput.NODE_AGG_STATE.value in self.global_input_dict.keys():
-            if self.has_seg_aggregator_node_to_global:
-                nodes_to_global_messages = self.node_to_global_aggregation_function[1](
-                    tf_graph_tuple.nodes,
-                    tf_graph_tuple._global_reps_for_nodes,
-                    tf_graph_tuple.n_graphs,
-                )
-                global_inputs.update(
-                    {GlobalInput.NODE_AGG_STATE.value: nodes_to_global_messages}
-                )
-
-        if GlobalInput.GLOBAL_STATE.value in self.global_input_dict.keys():
-            global_inputs.update(
-                {GlobalInput.GLOBAL_STATE.value: tf_graph_tuple.global_attr}
-            )
-        if len(global_inputs) > 0:
-            global_attr = self.global_function(global_inputs)
-            tf_graph_tuple.assign_global(global_attr)
-
-        return tf_graph_tuple
-        # no changes in Graph topology - nothing else to do!
+        result = self.eval_tensor_dict(fields)
+        gt.nodes, gt.edges = result["nodes"], result["edges"]
+        if result.get("global_attr") is not None:
+            gt.assign_global(result["global_attr"])
+        return gt
 
     def edge_block(
         self,

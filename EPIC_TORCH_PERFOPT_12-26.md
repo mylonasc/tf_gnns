@@ -42,6 +42,21 @@ logits and gradients passed. At 64 graphs on CUDA, eager 3.15 vs 2.62 ms;
 Single-thread CPU 64-graph eager `--steps 4`: 7.37 vs 6.75 ms. The remaining
 small-batch gap is an optimization target, not a migration regression claim.
 
+### Representation and portability checks
+
+CPU single-thread no-global GraphNet, 64 nodes, 256 edges, width 32, 50
+inference calls with matching output nodes: tensor dict 140 → 151 µs,
+GraphTuple 2201 → 150 µs, object Graph 10369 → 7556 µs. Tuple evaluation now
+reuses the tensor-dict algorithm and writes features back in place. Full tuple
+conversion alone costs ~1 ms; use a prepared tensor dict in repeated workloads.
+Updated the JAX global tracing diagnostics to require successful shape inference
+and compiled training. Full Torch suite passed (146 tests) before the final
+tuple refactor; subsequent targeted checks: Torch 37, TensorFlow 23, JAX 29.
+
+Remaining: characterize high-degree/skew and mixed precision, lifecycle and
+memory across backends, and check the small MPNN overhead against `477ce2d`
+in repeated runs. The phase 5 checkboxes track these cross-cutting gates.
+
 Use `477ce2d` as the optimized reference. First close the coverage gaps in
 [#18](https://github.com/mylonasc/tf_gnns/issues/18), then use those measurements
 to restore one implementation per GNN architecture in
