@@ -17,9 +17,7 @@ Torch 2.10, 2.11, and 2.12 CPU wheels.
 ### Initial motivation
 This library was initially implemented for GraphNet-style MPNNs and all the other related architectures that can be seen as special cases of Graphnets. 
 
-The `tf_gnns` computations are structured to make them amenable to backend graph compilers such as XLA for TensorFlow/JAX, and `torch.compile` where applicable.
-
-> Note that torch paths are at the moment less performant than torch geometric for eager computation mode. 
+The `tf_gnns` computations are structured to make them amenable to backend graph compilers such as XLA for TensorFlow/JAX, and `torch.compile` on PyTorch (via opt-in `jit_compile=True` on GCN and GraphNet layers).
 
 `tf_gnns` is built to support arbitrary node/edge/global attributes and update functions. 
 
@@ -30,7 +28,7 @@ This `tf_gnns` framework explicitly avoids containing custom low-level kernels, 
 The `tf_gnns` computations are formed in a way that allow the graph compilers to create optimized GPU code, that can be reasonably expected to perform as good as the underlying keras-compiled code allows.
 Often this is close to the limits of the capabilities of the accelerators. 
 
-The framework takes advantage of graph computation where available (e.g., jax and tensorflow mainly) for creating fused networks. In preliminary benchmarks speedups with `torch.compile` were not observed. 
+The framework takes advantage of graph compilation across backends (XLA on TensorFlow/JAX, and opt-in `torch.compile` via `jit_compile=True` on PyTorch) for creating fused networks. On the Torch backend, matched benchmarks reach parity with or outperform PyTorch Geometric on batched GCN, dynamic-shape GCN, and large GraphNet/MPNN workloads (see `benchmarks/README.md` for the full measurement matrix and caveats).
 
 A set of utility functions for MLP construction with Keras is also provided (i.e., handling input/output sizes for valid networks), replacing Sonnet.
 
@@ -108,6 +106,17 @@ def train_step(graph_tensor_dict):
 ```
 
 This keeps library internals backend-agnostic while still allowing TensorFlow users to optimize execution.
+
+On the PyTorch backend (`KERAS_BACKEND=torch`), opt-in layer-level compilation is available via `jit_compile=True` on `SparseGCNConv`, `SparseGCN`, `GCNv2`, `GraphNetMLP`, and `GraphNetMPNN_MLP`:
+
+```python
+from tf_gnns.models.gcn import SparseGCN
+
+model = SparseGCN(hidden_dims=[64, 64], jit_compile=True)
+out = model(graph_tensor_dict)
+```
+
+See `benchmarks/README.md` for Torch compilation details, dynamic-shape notes, and benchmark reproduction commands.
 
 ### Backend support note
 
@@ -195,7 +204,7 @@ See the OGBN-Arxiv examples:
 - `notebooks/06_gcn_ogbn_arxiv_tfgnns.ipynb` (tf_gnns GCN training workflow, including tunedGNN-style configuration)
 
 ## Performance
-From initial tests, the performance of `tf_gnns` seems to be at least as good as `deepmind/graph_nets` when using tensor dictionaries.
+From initial tests, the performance of `tf_gnns` seems to be at least as good as `deepmind/graph_nets` when using tensor dictionaries. On the PyTorch backend, matched steady-state benchmarks against PyTorch Geometric and native Torch references across GCN, GraphNet, and MPNN workloads are documented in `benchmarks/README.md`.
 
 # Publications using `tf_gnns`
 The library has been used so far in the following publications:
