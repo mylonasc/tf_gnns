@@ -274,7 +274,12 @@ small set of primitive tensor operations: gather, concatenate, matrix multiply,
 and segment reduction.
 
 Keras 3 supplies backend-specific implementations of those primitives through
-``keras.ops``. ``tf_gnns.backend_ops`` centralizes the details needed by graph
-computation, including dtype handling and zero semantics for empty segment
-reductions. As a result, the higher-level GraphNet and GCN code can remain
-backend-agnostic while still using efficient sparse tensor-style computation.
+``keras.ops``. ``tf_gnns.backend_ops`` and internal primitive helpers
+(``tf_gnns._primitives``, ``tf_gnns._mlp``) centralize the details needed by
+graph computation—including dtype handling, zero semantics for empty segment
+reductions, and narrow stock-Torch indexed/dense paths that avoid extra
+index-expansion overhead—while ``tf_gnns.models._compile`` isolates opt-in
+Torch compilation (``jit_compile=True``). As a result, the higher-level
+GraphNet and GCN code remains backend-agnostic while reaching performance
+parity with specialized PyTorch GNN libraries on representative workloads (see
+:doc:`performance`).

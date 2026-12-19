@@ -11,6 +11,7 @@ building and composing GraphNet blocks.
    getting_started/installation
    getting_started/quickstart
    architecture
+   performance
 
 .. toctree::
    :maxdepth: 2
