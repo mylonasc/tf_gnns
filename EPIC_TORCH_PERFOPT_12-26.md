@@ -21,6 +21,26 @@ Both mixed policies now return 90.5 and finite zero outputs; repeated-source
 gradients match the analytical result. 34 Torch and 15 each TensorFlow/JAX GCN
 tests passed on CPU. `benchmarks.torch_skew` tracks the performance/memory cost.
 
+The factory MLP evaluator also previously required a float32 compute dtype.
+Under mixed precision it therefore fell back to ordinary Keras Functional
+dispatch: on the skew benchmark (N=4096, E=32768, width 32) FP16 MPNN
+inference was 9.43 ms vs 0.74 ms in float32. The evaluator now uses the
+chain's actual compute dtype, accepts concrete FP16/BF16 tensors, and applies
+already-resolved kernels without a second Keras autocast; ordinary Keras
+execution remains the fallback when a tensor or kernel is incompatible.
+After the change, eager FP16 MPNN inference is 1.14 ms uniform / 1.11 ms hub
+and forward+grad is 3.24 / 5.73 ms, with incremental peak allocation 15.0 MiB
+inference and 49.1 MiB training (down from 41.5/33.0 and 61.8/62.3 MiB).
+Eager FP16 GCN is 350/357 µs inference and 748/748 µs forward+grad for
+uniform/hub graphs. Relative L2 error vs the float32 reference is about
+5e-4 (GCN FP16), 4e-3 (GCN BF16), 1e-3 (MPNN FP16) and 1e-2 (MPNN BF16).
+With public JIT, FP16 GCN inference is 280/342 µs with 1.27 MiB incremental
+peak, and FP16 MPNN inference is 909/942 µs with 16.0 MiB incremental peak;
+training peaks are 4.02 MiB (GCN) and 48.6 MiB (MPNN). Peak values exclude
+live parameters, graph storage and compiler allocations already resident.
+Mixed-policy outputs and gradients for `SparseGCN` and recurrent MPNN now
+match the corresponding Keras child-layer execution in targeted tests.
+
 ### First migration checkpoint
 
 `a5acc9b` adds `python -m benchmarks.torch_architectures` and `--reductions

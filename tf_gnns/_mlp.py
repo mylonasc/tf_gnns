@@ -12,8 +12,11 @@ def dense_call(model):
     layers = tuple(model.layers)
     dense = tuple(layer for layer in layers if type(layer) is keras.layers.Dense)
     norm = layers[-1] if type(layers[-1]) is keras.layers.LayerNormalization else None
-    if not dense or any(
-        layer.compute_dtype != "float32"
+    if not dense:
+        return None
+    dtype = dense[0].compute_dtype
+    if any(
+        layer.compute_dtype != dtype
         or layer.activation
         not in (
             keras.activations.linear,
@@ -29,7 +32,7 @@ def dense_call(model):
         for key, width in fields:
             x = inputs.get(key)
             if not (
-                prim.can_inline(x, "float32")
+                prim.can_inline(x, dtype)
                 and x.ndim == 2
                 and x.shape[1] == width
                 and getattr(x, "_keras_mask", None) is None
@@ -45,8 +48,8 @@ def dense_call(model):
                 layer, "lora_enabled", False
             ):
                 return None
-            kernel = layer.kernel
-            if not prim.compatible(x, kernel.value):
+            weight = layer.kernel.value
+            if not prim.compatible(x, weight):
                 return None
             if layer.activation not in (
                 keras.activations.linear,
@@ -54,7 +57,9 @@ def dense_call(model):
                 keras.activations.tanh,
             ):
                 return None
-            x = prim.activation(layer.activation, prim.linear(x, kernel, layer.bias))
+            x = prim.activation(
+                layer.activation, prim.linear_values(x, weight, layer.bias)
+            )
         if norm is not None:
             x = prim.normalize(norm, x, training=False)
         return x

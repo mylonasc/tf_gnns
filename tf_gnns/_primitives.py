@@ -24,7 +24,7 @@ def index_dtype():
 def can_inline(x, dtype):
     return (
         native(x)
-        and dtype in ("float32", "float64")
+        and dtype in ("float32", "float64", "float16", "bfloat16")
         and x.dtype == getattr(torch, dtype)
     )
 
@@ -50,7 +50,7 @@ def tensor(x, dtype):
     if (
         native(x)
         and isinstance(dtype, str)
-        and dtype in ("float32", "float64", "int32", "int64")
+        and dtype in ("float32", "float64", "float16", "bfloat16", "int32", "int64")
     ):
         return x.to(getattr(torch, dtype))
     return ops.convert_to_tensor(x, dtype=dtype)
@@ -93,11 +93,16 @@ def inverse_sqrt(x, minimum):
 
 def linear(x, kernel, bias=None):
     if native(x):
-        if bias is None:
-            return x @ kernel.value
-        return torch.addmm(bias.value, x, kernel.value)
+        return linear_values(x, kernel.value, bias)
     y = ops.matmul(x, kernel)
     return y if bias is None else y + bias
+
+
+def linear_values(x, weight, bias):
+    """Apply an already resolved kernel without a second Keras autocast."""
+    if bias is None:
+        return x @ weight
+    return torch.addmm(bias.value, x, weight)
 
 
 def has_hooks(layer):

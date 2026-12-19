@@ -41,6 +41,43 @@ def graph(n):
     )
 
 
+@pytest.mark.parametrize("policy", ["mixed_float16", "mixed_bfloat16"])
+@pytest.mark.parametrize("cls", [SparseGCN, GraphNetMPNN_MLP])
+def test_mixed_precision_matches_child_layers(monkeypatch, policy, cls):
+    import torch
+
+    from tf_gnns import _primitives
+
+    old = keras.mixed_precision.global_policy()
+    try:
+        keras.mixed_precision.set_global_policy(policy)
+        layer = (
+            cls([8, 4], batchnorm=False)
+            if cls is SparseGCN
+            else cls(units=8, recurrent=True, core_steps=2)
+        )
+        g = graph(17)
+        g["edges"] = torch.randn(17, 2)
+        layer(g)
+        actual = layer(g)["nodes"]
+        assert actual.dtype == getattr(torch, layer.compute_dtype)
+        params = tuple(layer.parameters())
+        grad = torch.autograd.grad(
+            actual.float().square().mean(), params, allow_unused=True
+        )
+        monkeypatch.setattr(_primitives, "can_inline", lambda x, dtype: False)
+        expected = layer(g)["nodes"]
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            grad,
+            torch.autograd.grad(
+                expected.float().square().mean(), params, allow_unused=True
+            ),
+        )
+    finally:
+        keras.mixed_precision.set_global_policy(old)
+
+
 @pytest.mark.parametrize("steps", [0, 2])
 @pytest.mark.parametrize("with_global", [False, True])
 def test_mpnn_explicit_widths_match_lazy_build(steps, with_global):
