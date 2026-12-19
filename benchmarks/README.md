@@ -7,6 +7,8 @@ After installing the `bench` group, run from the repository root:
 ```bash
 export KERAS_BACKEND=torch
 python -m benchmarks.torch_components --steps 20
+python -m benchmarks.torch_architectures --steps 15
+python -m benchmarks.torch_architectures --reductions --jit
 python -m benchmarks.torch_graphnet --steps 10
 python -m benchmarks.torch_mpnn recurrent --steps 8
 python -m benchmarks.torch_mpnn independent --steps 8
@@ -15,10 +17,14 @@ python -m benchmarks.torch_globals --steps 10
 python -m benchmarks.torch_dynamic --check-grad
 python -m benchmarks.torch_stateful --norm batch --rate 0.25
 python -m benchmarks.torch_molhiv dataset/ogbg_molhiv/raw --steps 40
+python -m benchmarks.torch_molhiv_mpnn dataset/ogbg_molhiv/raw --steps 8
 ```
 
-Set `CUDA_VISIBLE_DEVICES=''` before Python starts for CPU. The first two
-commands use synthetic graphs and check matching outputs and gradients.
+Set `CUDA_VISIBLE_DEVICES=''` before Python starts for CPU. The architecture
+sweep checks finite outputs and gradients on seeded synthetic graphs. Use
+`--case weighted projection v2` to narrow the cases. `--reductions` compares
+Keras segment sum, additive scatter update and the optimized facade, checking
+outputs and gradients for valid IDs with duplicates. Omit `--jit` for eager.
 `torch_components` uses native Torch references for gather/concat and PyG for
 scatter and GCN. Add `--compile --gcn-only` for a separate compilation trial.
 `torch_graphnet` uses matching Torch MLPs and PyG scatter; its three-step
@@ -34,6 +40,14 @@ PyG batch construction in the timed step and the MPNN runner compares
 different architectures (NNConv and GraphNet).
 
 ### General message-passing training
+
+`torch_molhiv_mpnn` compares the public MPNN with equivalent Torch linear
+layers and PyG scatter, using the original atom and bond features. The default
+uses three recurrent residual mean updates. Vary `--independent`, `--no-residual`
+and `--jit` separately. Both sides use the same initial parameters, joint
+node/edge readout, BCE and Adam; initial logits and gradients are checked.
+`--jit` compiles the reference network dynamically and uses layer-level JIT
+in Keras. Pooling, loss and optimizer remain outside the compiled regions.
 
 `torch_mpnn` compares eager and compiled Keras calls with the same weights on
 three uneven graphs. It covers shared mean, independent sum and independent

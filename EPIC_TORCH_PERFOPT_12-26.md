@@ -32,6 +32,16 @@ LayerNorm) 2774 → 384 µs. Global three-step Adam 6.07 → 5.68 ms and recurre
 with TensorFlow input tensors now pass after converting inputs at the portable
 segment boundary. Earlier JAX failures below describe the baseline.
 
+### Full-stack MOLHIV comparison
+
+`KERAS_BACKEND=torch python -m benchmarks.torch_molhiv_mpnn dataset/ogbg_molhiv/raw`
+compares both decoded heads with matching Torch MLPs + PyG scatter. Initial
+logits and gradients passed. At 64 graphs on CUDA, eager 3.15 vs 2.62 ms;
+`--jit` 2.60 vs 2.29 ms; `--independent` 3.47 vs 2.86 ms; `--no-residual`
+3.21 vs 2.70 ms. At 512 graphs JIT 2.80 vs 2.93 ms (within spread).
+Single-thread CPU 64-graph eager `--steps 4`: 7.37 vs 6.75 ms. The remaining
+small-batch gap is an optimization target, not a migration regression claim.
+
 Use `477ce2d` as the optimized reference. First close the coverage gaps in
 [#18](https://github.com/mylonasc/tf_gnns/issues/18), then use those measurements
 to restore one implementation per GNN architecture in
