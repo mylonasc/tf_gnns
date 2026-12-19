@@ -39,6 +39,48 @@ steady-state model cost. The older multi-framework runners below include
 PyG batch construction in the timed step and the MPNN runner compares
 different architectures (NNConv and GraphNet).
 
+### Performance measurement matrix
+
+Environment for the recorded results below: RTX 4090 and Intel Core
+i7-13700F (CPU runs pinned to one thread), Python 3.11, Keras 3.14.1,
+Torch 2.12.0 and PyG 2.8.1. Unless stated otherwise, times are warmed-up
+steady-state medians on prebuilt tensors with CUDA synchronization around
+timing windows; compilation/startup is excluded. Ratios above 1.00 mean
+`tf_gnns` is slower than the reference in the same row. Reproduce with the
+commands at the top of this file.
+
+| Workload | Mode / device | tf_gnns | Reference | Ratio | Verdict |
+| --- | --- | ---: | ---: | ---: | --- |
+| MOLHIV GCN training, 64 graphs (2×64, pooling+BCE+Adam) | eager, CUDA | 819 µs/step | PyG 941 µs/step | 0.87 | Faster |
+| MOLHIV GCN training, 512 graphs | eager, CUDA | 839 µs/step | PyG 957 µs/step | 0.88 | Faster |
+| MOLHIV GCN training, 64 graphs | eager, CPU (1 thread) | 1075 µs/step | PyG 1319 µs/step | 0.82 | Faster |
+| MOLHIV GCN inference, 1 graph | eager, CPU (1 thread) | 205 µs | PyG 156 µs | 1.31 | Slower |
+| MOLHIV MPNN training, 64 graphs (3 recurrent residual steps, joint node+edge heads, BCE+Adam) | eager, CUDA | 3.15 ms/step | Torch MLPs + PyG scatter 2.62 ms/step | 1.20 | Slower (accepted) |
+| MOLHIV MPNN training, 64 graphs | public JIT, CUDA | 2.60 ms/step | compiled reference 2.29 ms/step | 1.14 | Slower (accepted) |
+| MOLHIV MPNN training, 512 graphs | public JIT, CUDA | 2.80 ms/step | compiled reference 2.93 ms/step | 0.96 | Parity / faster (within spread) |
+| MOLHIV MPNN training, 64 graphs | eager, CPU (1 thread) | 7.37 ms/step | reference 6.75 ms/step | 1.09 | Slightly slower |
+| Dynamic two-layer GCN inference, rotating 64/195/1024/4096 nodes | eager, CUDA | 282 µs | PyG 300 µs | 0.94 | Faster |
+| Dynamic two-layer GCN inference, rotating sizes | public JIT, CUDA | 251 µs | PyG eager 300 µs | 0.84 | Faster (1 graph, 0 breaks) |
+| Dynamic GCN inference, 64 nodes only | eager, CPU (1 thread) | 200 µs | PyG 160 µs | 1.25 | Slower |
+| GraphNet one mean core, 4096 nodes / 32768 edges / width 64 | eager inference, CUDA | 397 µs | Torch MLPs + PyG scatter 383 µs | 1.04 | Parity |
+| GraphNet three recurrent steps + Adam, large graph | eager, CUDA | 2277 µs/step | reference 2158 µs/step | 1.05 | Parity |
+| Full global GraphNet, four-way aggregation, large graph | compiled, CUDA | 350 µs inference; 1088 µs fwd+grad | reference 333 µs; 1016 µs | 1.05 / 1.07 | Near parity |
+| Segment sum, 4096 / 32768 / 64 | eager, CUDA | 17 µs | PyG 11 µs | 1.55 | Slower (was 184 µs before optimization) |
+| Segment mean, 4096 / 32768 / 64 | eager, CUDA | 34 µs | PyG 27 µs | 1.26 | Slower (was 482 µs) |
+| Segment sum, 4096 / 32768 / 64 | eager, CPU (1 thread) | 543 µs | PyG ≈520–538 µs | ≈1.01 | Parity |
+| Stateful SparseGCN training, BatchNorm + 25% dropout, 2048 nodes | public JIT, CUDA | 0.88 ms/step | before optimization 4.09 ms/step | 0.22 vs before | 1 graph, 0 breaks (was 11/37) |
+| Stateful SparseGCN training, BatchNorm + 25% dropout, 2048 nodes | public JIT, CPU (1 thread) | 2.33 ms/step | before optimization 6.20 ms/step | 0.38 vs before | 1 graph, 0 breaks |
+| Mixed-precision MPNN, FP16, uniform graph | eager, CUDA | 1.14 ms inference; 3.24 ms fwd+grad | before fix 9.43 ms; 12.20 ms | 0.12 / 0.27 vs before | FP32 accumulation path restored |
+| Mixed-precision GCN, FP16, uniform graph | eager, CUDA | 350 µs inference; 748 µs fwd+grad | before fix 738 µs; 1255 µs | 0.47 / 0.60 vs before | Hub saturation fixed |
+
+Representation costs on CPU (single thread, 64 nodes / 256 edges / width 32,
+matching outputs): prepared tensor dict 151 µs, `GraphTuple` evaluation
+150 µs after sharing the tensor-dict evaluator (was 2201 µs), and object
+`Graph` evaluation 7556 µs (was 10369 µs). Full tuple conversion alone costs
+about 1 ms, so repeated workloads should reuse prepared tensor dicts. First
+compiled sweeps take roughly 0.35–3 s depending on workload and local compiler
+cache; they are not included in the steady-state medians above.
+
 ### General message-passing training
 
 `torch_molhiv_mpnn` compares the public MPNN with equivalent Torch linear
