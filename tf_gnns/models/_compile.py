@@ -5,6 +5,15 @@ from functools import wraps
 import keras
 
 
+def split_output_step(layer):
+    """Avoid materializing gradients for unused independent output heads."""
+    if not layer.jit_compile or keras.backend.backend() != "torch":
+        return False
+    import torch
+
+    return torch.is_grad_enabled()
+
+
 def compile_graph_call(call):
     """Keep build, symbolic shape inference and outer Keras hooks eager."""
     if keras.backend.backend() != "torch":

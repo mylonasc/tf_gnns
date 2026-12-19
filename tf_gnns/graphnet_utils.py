@@ -43,6 +43,7 @@ import numpy as np
 
 from .tfgnns_datastructures import Graph, GraphTuple, make_graph_tuple_from_graph_list
 from . import backend_ops
+from ._mlp import dense_call
 
 
 # The following stores how larger is the aggregation operation
@@ -771,9 +772,9 @@ class GraphNet:
         global_inputs = {}
         # A tensor count would force a device sync or miss the indexed Torch path.
         # Each global feature row already represents exactly one graph.
-        if n_graphs is None or (global_attr is not None and backend_ops.active_backend() == "torch"):
+        if global_attr is not None:
             n_graphs = backend_ops.first_dim(global_attr)
-        elif backend_ops.active_backend() == "torch" and n_nodes is not None:
+        elif n_nodes is not None and len(n_nodes.shape) == 1:
             n_graphs = backend_ops.first_dim(n_nodes)
 
         if GlobalInput.EDGE_AGG_STATE.value in self.global_input_dict.keys():
@@ -827,11 +828,9 @@ class GraphNet:
             "n_graphs",
         }
         d_ = {k: v for k, v in d.items() if k in expected_keys}
-        device = None
-        if backend_ops.active_backend() == "torch" and self.weights:
-            device = self.weights[0].value.device
+        device = backend_ops.model_device(self.weights)
         for k, v in d_.items():
-            if v is None or backend_ops.on_torch_device(v, device):
+            if v is None or backend_ops.on_model_device(v, device):
                 continue
             d_[k] = backend_ops.convert_to_tensor(v)
         if self.edge_function is not None:
@@ -1017,10 +1016,7 @@ def _build_mlp(units, input_tensor_list, output_shape, activation, **kwargs):
         name = None
 
     model = keras.Model(inputs=input_tensor_list, outputs=y, name=name)
-    if backend_ops.active_backend() == "torch" and not layernorm_last_layer:
-        from ._torch_mlp import dense_call
-
-        model._tfgnns_dense_call = dense_call(model)
+    model._tfgnns_dense_call = dense_call(model)
     return model
 
 

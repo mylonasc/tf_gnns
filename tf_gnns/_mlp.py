@@ -1,7 +1,8 @@
-"""Native evaluation of the simple concat/dense chains built by make_mlp."""
+"""Evaluate the ordered layers of make_mlp via shared primitives when eligible."""
 
 import keras
-import torch
+from . import _primitives as prim
+from . import backend_ops
 
 
 def dense_call(model):
@@ -10,9 +11,15 @@ def dense_call(model):
     fields = tuple((t.name, t.shape[-1]) for t in model.inputs)
     layers = tuple(model.layers)
     dense = tuple(layer for layer in layers if type(layer) is keras.layers.Dense)
+    norm = layers[-1] if type(layers[-1]) is keras.layers.LayerNormalization else None
     if not dense or any(
         layer.compute_dtype != "float32"
-        or layer.activation not in (keras.activations.linear, keras.activations.relu)
+        or layer.activation
+        not in (
+            keras.activations.linear,
+            keras.activations.relu,
+            keras.activations.tanh,
+        )
         for layer in dense
     ):
         return None
@@ -22,39 +29,34 @@ def dense_call(model):
         for key, width in fields:
             x = inputs.get(key)
             if not (
-                isinstance(x, torch.Tensor)
+                prim.can_inline(x, "float32")
                 and x.ndim == 2
                 and x.shape[1] == width
-                and x.dtype == torch.float32
                 and getattr(x, "_keras_mask", None) is None
             ):
                 return None
             tensors.append(x)
         for layer in (model, *layers):
-            if (
-                layer._forward_hooks
-                or layer._forward_pre_hooks
-                or layer._backward_hooks
-                or layer._backward_pre_hooks
-            ):
+            if prim.has_hooks(layer):
                 return None
-        x = tensors[0] if len(tensors) == 1 else torch.cat(tensors, dim=1)
+        x = tensors[0] if len(tensors) == 1 else backend_ops.concat(tensors, axis=1)
         for layer in dense:
             if getattr(layer, "quantization_mode", None) is not None or getattr(
                 layer, "lora_enabled", False
             ):
                 return None
-            kernel = layer.kernel.value
-            if kernel.dtype != x.dtype or kernel.device != x.device:
+            kernel = layer.kernel
+            if not prim.compatible(x, kernel.value):
                 return None
-            if layer.bias is None:
-                x = x @ kernel
-            else:
-                x = torch.addmm(layer.bias.value, x, kernel)
-            if layer.activation is keras.activations.relu:
-                x = torch.relu(x)
-            elif layer.activation is not keras.activations.linear:
+            if layer.activation not in (
+                keras.activations.linear,
+                keras.activations.relu,
+                keras.activations.tanh,
+            ):
                 return None
+            x = prim.activation(layer.activation, prim.linear(x, kernel, layer.bias))
+        if norm is not None:
+            x = prim.normalize(norm, x, training=False)
         return x
 
     return evaluate

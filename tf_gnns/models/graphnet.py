@@ -14,7 +14,7 @@ from tf_gnns.graphnet_utils import GraphNet
 from tf_gnns.lib.gt_ops import _assign_add_tensor_dict
 
 import keras
-from ._compile import compile_graph_call
+from ._compile import compile_graph_call, split_output_step
 
 
 def _scoped_functions(scope, factory, *args, **kwargs):
@@ -32,12 +32,9 @@ def _process_stack(layer, graph):
     steps = len(layer.g_core_determ)
     if not steps:
         return layer.g_enc_determ.eval_tensor_dict(graph)
-    if layer.jit_compile and keras.backend.backend() == "torch":
-        import torch
-
-        if torch.is_grad_enabled() and (not layer._is_recurrent or steps == 1):
-            graph = layer._process(graph, steps - 1)
-            return _update_core(layer.g_core_determ[-1], graph, layer.is_residual)
+    if (not layer._is_recurrent or steps == 1) and split_output_step(layer):
+        graph = layer._process(graph, steps - 1)
+        return _update_core(layer.g_core_determ[-1], graph, layer.is_residual)
     return layer._process(graph, steps)
 
 

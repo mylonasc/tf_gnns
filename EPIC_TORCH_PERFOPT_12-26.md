@@ -24,6 +24,14 @@ stack and GCNv2 at 64/97 nodes. Initial large CUDA residual inference fell
 from 734 to 295 µs and GCNv2 from 1467 to 345 µs. The broader matrix below
 remains open for cross-device, precision, representation and lifecycle checks.
 
+The factory MLP evaluator now uses the same primitive facade for linear,
+activation and normalization operations; ordinary Keras Functional execution
+remains the fallback. CUDA 4096-node custom GNCellMLP (tanh and final node
+LayerNorm) 2774 → 384 µs. Global three-step Adam 6.07 → 5.68 ms and recurrent
+2.72 → 2.69 ms. Verify noisy small-core timings separately. The JAX tests
+with TensorFlow input tensors now pass after converting inputs at the portable
+segment boundary. Earlier JAX failures below describe the baseline.
+
 Use `477ce2d` as the optimized reference. First close the coverage gaps in
 [#18](https://github.com/mylonasc/tf_gnns/issues/18), then use those measurements
 to restore one implementation per GNN architecture in

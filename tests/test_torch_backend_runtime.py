@@ -54,6 +54,28 @@ def test_torch_backend_graphtuple_to_tensor_dict_is_backend_tensors():
         assert backend_ops.is_tensor(value), f"{key} is not a backend tensor"
 
 
+def test_custom_cell_matches_keras_functional_layers(monkeypatch):
+    import torch
+
+    from tf_gnns.models.graphnet import GNCellMLP
+
+    data, _ = _make_td(with_global=False)
+    data.pop("global_attr", None)
+    cell = GNCellMLP(8, core_size=8, activation="tanh", layernorm_last_layer=True)
+    actual = cell(data)["nodes"]
+    for fn in (cell.gn_core.edge_function, cell.gn_core.node_function):
+        monkeypatch.setattr(fn, "_tfgnns_dense_call", None)
+    expected = cell(data)["nodes"]
+    params = tuple(cell.parameters())
+    upstream = torch.randn_like(actual)
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-4)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, params, upstream),
+        torch.autograd.grad(expected, params, upstream),
+        atol=2e-4, rtol=2e-4,
+    )
+
+
 @pytest.mark.parametrize("with_global", [False, True])
 def test_core_aggregation_is_used_even_with_isolated_nodes(with_global):
     import torch

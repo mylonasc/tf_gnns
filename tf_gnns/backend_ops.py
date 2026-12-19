@@ -16,7 +16,11 @@ else:
     torch = None
 
 
-def on_torch_device(value, device):
+def model_device(weights):
+    return weights[0].value.device if torch is not None and weights else None
+
+
+def on_model_device(value, device):
     """Whether a graph field already resides on the model's Torch device."""
     return (
         device is not None
@@ -227,14 +231,14 @@ def segment_sum(values, indices, num_groups):
     result = _torch_segment(values, indices, num_groups, "sum")
     if result is not None:
         return result
-    return keras.ops.segment_sum(values, _as_int_tensor(indices), num_groups)
+    return keras.ops.segment_sum(convert_to_tensor(values), _as_int_tensor(indices), num_groups)
 
 
 def segment_max(values, indices, num_groups):
     result = _torch_segment(values, indices, num_groups, "amax")
     if result is not None:
         return result
-    return keras.ops.segment_max(values, _as_int_tensor(indices), num_groups)
+    return keras.ops.segment_max(convert_to_tensor(values), _as_int_tensor(indices), num_groups)
 
 
 def _present_segment_mask(indices, num_groups, dtype):

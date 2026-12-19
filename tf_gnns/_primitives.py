@@ -107,7 +107,13 @@ def activation(fn, x):
         return x
     if native(x) and fn is keras.activations.relu:
         return torch.relu(x)
+    if native(x) and fn is keras.activations.tanh:
+        return torch.tanh(x)
     return fn(x)
+
+
+def compatible(x, weight):
+    return native(x) and x.dtype == weight.dtype and x.device == weight.device
 
 
 def dropout(layer, x, training):
