@@ -376,7 +376,7 @@ class SparseGCN(keras.layers.Layer):
         if backend_ops.active_backend() == "torch":
             from ._torch_gcn import project_stack
 
-            result = project_stack(self, d)
+            result = project_stack(self, d, training=training)
             if result is not None:
                 return result
         out = d

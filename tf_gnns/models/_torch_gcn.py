@@ -73,9 +73,21 @@ def project_graph(layer, graph):
     return None if topology is None else _project(layer, graph["nodes"], topology)
 
 
-def project_stack(stack, graph):
+def _has_hooks(layer):
+    return bool(
+        layer._forward_hooks
+        or layer._forward_pre_hooks
+        or layer._backward_hooks
+        or layer._backward_pre_hooks
+    )
+
+
+def project_stack(stack, graph, training=False):
     """Reuse topology within one plain stack call, never across input graphs."""
-    if stack.residual or stack.dropout.rate or stack.batchnorm or stack.layernorm:
+    if stack.residual or _has_hooks(stack.dropout):
+        return None
+    # Leave running-stat updates and random masks to the Keras layers.
+    if training and (stack.dropout.rate or stack.batchnorm):
         return None
     first = stack.convs[0]
     for layer in stack.convs:
@@ -85,10 +97,11 @@ def project_stack(stack, graph):
             not in (keras.activations.linear, keras.activations.relu)
             or layer.normalize != first.normalize
             or layer.add_self_loops != first.add_self_loops
-            or layer._forward_hooks
-            or layer._forward_pre_hooks
-            or layer._backward_hooks
-            or layer._backward_pre_hooks
+            or _has_hooks(layer)
+            or any(
+                norm is not None and (not norm.built or _has_hooks(norm))
+                for norm in (layer.bn, layer.ln)
+            )
         ):
             return None
     topology = _prepare(first, graph)
@@ -97,6 +110,22 @@ def project_stack(stack, graph):
     x = graph["nodes"]
     for layer in stack.convs:
         x = _project(layer, x, topology)
+        if layer.bn is not None:
+            bn = layer.bn
+            x = torch.nn.functional.batch_norm(
+                x,
+                bn.moving_mean.value,
+                bn.moving_variance.value,
+                bn.gamma.value,
+                bn.beta.value,
+                training=False,
+                eps=bn.epsilon,
+            )
+        if layer.ln is not None:
+            ln = layer.ln
+            x = torch.nn.functional.layer_norm(
+                x, (layer.units,), ln.gamma.value, ln.beta.value, ln.epsilon
+            )
         if layer.activation is keras.activations.relu:
             x = torch.relu(x)
     return {**graph, "nodes": x}

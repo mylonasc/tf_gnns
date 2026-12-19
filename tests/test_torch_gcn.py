@@ -8,6 +8,40 @@ from tf_gnns.models.gcn import SparseGCN, SparseGCNConv
 pytestmark = pytest.mark.skipif(keras.backend.backend() != "torch", reason="Torch only")
 
 
+@pytest.mark.parametrize("norm", ["batch", "layer", "none"])
+def test_stack_inference_with_dropout_and_normalization(norm):
+    import torch
+
+    stack = SparseGCN(
+        [8, 4], batchnorm=norm == "batch", layernorm=norm == "layer", dropout_rate=0.25
+    )
+    graph = {
+        "nodes": torch.randn(17, 4),
+        "senders": torch.arange(17),
+        "receivers": torch.arange(17).roll(1),
+    }
+    # Exercise running moments and learned affine parameters, not just defaults.
+    stack(graph, training=True)
+    for conv in stack.convs:
+        normalization = conv.bn if conv.bn is not None else conv.ln
+        if normalization is not None:
+            normalization.gamma.assign(torch.rand(conv.units))
+            normalization.beta.assign(torch.rand(conv.units))
+    actual = stack(graph, training=False)["nodes"]
+    expected = graph
+    for conv in stack.convs:
+        expected = conv(expected, training=False)
+    torch.testing.assert_close(actual, expected["nodes"])
+    parameters = tuple(stack.trainable_variables)
+    inputs = [v.value for v in parameters]
+    torch.testing.assert_close(
+        torch.autograd.grad(actual.sum(), inputs),
+        torch.autograd.grad(expected["nodes"].sum(), inputs),
+        atol=2e-5,
+        rtol=2e-4,
+    )
+
+
 @pytest.mark.parametrize("root", [False, True])
 def test_stack_recomputes_topology_and_edge_gradients(root):
     import torch

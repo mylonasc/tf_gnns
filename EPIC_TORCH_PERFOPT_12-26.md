@@ -234,6 +234,16 @@ output/gradient parity in both benchmark scripts passed.
   present, and an edgeless input triggered specialization. 140 Torch tests
   passed on the MPNN revision; 27 targeted TensorFlow tests passed.
 
+### Normalization and dropout
+
+CPU `SparseGCN([8,4], dropout_rate=.25)` at 64 nodes / 256 edges, 100 eager
+inference calls: BatchNorm 1015 → 194 µs, LayerNorm 789 → 185, neither 509 →
+165. Use native normalization with Keras affine parameters and running moments
+and skip inactive dropout. Public JIT inference matched individual Keras layers
+on CUDA at 64 and 97 nodes (one graph and zero breaks per norm). 41 focused
+Torch tests passed. Training with active dropout or BatchNorm retains Keras
+state updates and still needs graph-break investigation.
+
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
 Close with a ranked bottleneck table and a recommendation (including negative
