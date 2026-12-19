@@ -1,0 +1,161 @@
+"""Internal Keras primitives with stock Torch overrides for concrete tensors.
+
+Index primitives here assume valid graph endpoints. General segment operations
+in backend_ops retain their separate dropped/out-of-range ID semantics.
+"""
+
+import keras
+from keras import ops
+
+if keras.backend.backend() == "torch":
+    import torch
+else:
+    torch = None
+
+
+def native(x):
+    return torch is not None and isinstance(x, torch.Tensor)
+
+
+def index_dtype():
+    return "int64" if torch is not None else "int32"
+
+
+def can_inline(x, dtype):
+    return (
+        native(x)
+        and dtype in ("float32", "float64")
+        and x.dtype == getattr(torch, dtype)
+    )
+
+
+def vector(x, dtype):
+    x = tensor(x, dtype)
+    return x.reshape(-1) if native(x) else ops.reshape(x, (-1,))
+
+
+def dense(layer, x):
+    if (
+        layer.built
+        and not has_hooks(layer)
+        and can_inline(x, layer.compute_dtype)
+        and not getattr(layer, "lora_enabled", False)
+        and getattr(layer, "quantization_mode", None) is None
+    ):
+        return activation(layer.activation, linear(x, layer.kernel, layer.bias))
+    return layer(x)
+
+
+def tensor(x, dtype):
+    if (
+        native(x)
+        and isinstance(dtype, str)
+        and dtype in ("float32", "float64", "int32", "int64")
+    ):
+        return x.to(getattr(torch, dtype))
+    return ops.convert_to_tensor(x, dtype=dtype)
+
+
+def rows(x, ids):
+    if native(x):
+        return x.index_select(0, ids)
+    return ops.take(x, ids, axis=0)
+
+
+def sum_rows(values, ids, n):
+    if native(values):
+        out = values.new_zeros((n, *values.shape[1:]))
+        if values.is_cuda:
+            index = ids.long().view((-1,) + (1,) * (values.ndim - 1))
+            return out.scatter_add_(0, index.expand_as(values), values)
+        return out.index_add_(0, ids.long(), values)
+    return ops.segment_sum(values, ids, n)
+
+
+def counts(ids, n, like):
+    if native(like):
+        return like.new_zeros(n).scatter_add_(0, ids.long(), like.new_ones(ids.shape))
+    return ops.segment_sum(ops.ones_like(ids, dtype=like.dtype), ids, n)
+
+
+def inverse_sqrt(x, minimum):
+    if native(x):
+        return x.clamp_min(minimum).rsqrt()
+    return ops.rsqrt(ops.maximum(x, ops.cast(minimum, x.dtype)))
+
+
+def linear(x, kernel, bias=None):
+    if native(x):
+        if bias is None:
+            return x @ kernel.value
+        return torch.addmm(bias.value, x, kernel.value)
+    y = ops.matmul(x, kernel)
+    return y if bias is None else y + bias
+
+
+def has_hooks(layer):
+    return torch is not None and bool(
+        layer._forward_hooks
+        or layer._forward_pre_hooks
+        or layer._backward_hooks
+        or layer._backward_pre_hooks
+    )
+
+
+def activation(fn, x):
+    if fn is None or fn is keras.activations.linear:
+        return x
+    if native(x) and fn is keras.activations.relu:
+        return torch.relu(x)
+    return fn(x)
+
+
+def dropout(layer, x, training):
+    if (
+        native(x)
+        and layer.seed is None
+        and layer.noise_shape is None
+        and not has_hooks(layer)
+    ):
+        if training and layer.rate:
+            return torch.nn.functional.dropout(x, p=layer.rate, training=True)
+        return x
+    return layer(x, training=training)
+
+
+def normalize(layer, x, training):
+    if (
+        not native(x)
+        or not layer.built
+        or has_hooks(layer)
+        or x.dtype not in (torch.float32, torch.float64)
+    ):
+        return layer(x, training=training)
+    if isinstance(layer, keras.layers.LayerNormalization):
+        return torch.nn.functional.layer_norm(
+            x, (x.shape[-1],), layer.gamma.value, layer.beta.value, layer.epsilon
+        )
+    mean, variance = layer.moving_mean.value, layer.moving_variance.value
+    if training and layer.trainable:
+        # Keras uses population variance for moving statistics; Torch's
+        # training batch_norm instead writes an unbiased estimate.
+        batch_mean = x.mean(dim=0)
+        batch_var = x.square().mean(dim=0) - batch_mean.square()
+        with torch.no_grad():
+            layer.moving_mean.assign(
+                mean * layer.momentum + batch_mean * (1 - layer.momentum)
+            )
+            layer.moving_variance.assign(
+                variance * layer.momentum + batch_var * (1 - layer.momentum)
+            )
+        scale = torch.rsqrt(batch_var + layer.epsilon) * layer.gamma.value
+        return (x - batch_mean) * scale + layer.beta.value
+    return torch.nn.functional.batch_norm(
+        x,
+        mean,
+        variance,
+        layer.gamma.value,
+        layer.beta.value,
+        training=False,
+        eps=layer.epsilon,
+    )

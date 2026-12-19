@@ -124,7 +124,7 @@ def test_stack_recomputes_topology_and_edge_gradients(root):
 def test_gcn_gradients_and_diagonal(monkeypatch, normalize, loops, weighted):
     import torch
 
-    from tf_gnns.models import _torch_gcn
+    from tf_gnns import _primitives
 
     # Includes an existing diagonal edge, a duplicate edge and an isolated node.
     graph = {
@@ -141,7 +141,7 @@ def test_gcn_gradients_and_diagonal(monkeypatch, normalize, loops, weighted):
     layer = SparseGCNConv(5, batchnorm=False, normalize=normalize, add_self_loops=loops)
     actual = layer(graph)["nodes"]
     inputs.extend(v.value for v in layer.trainable_variables)
-    monkeypatch.setattr(_torch_gcn, "project_graph", lambda layer, graph: None)
+    monkeypatch.setattr(_primitives, "native", lambda x: False)
     expected = layer(graph)["nodes"]
     torch.testing.assert_close(actual, expected)
     grad = torch.randn_like(actual)

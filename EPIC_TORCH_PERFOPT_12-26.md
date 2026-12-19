@@ -11,6 +11,19 @@ gap that the stock options cannot close.
 
 ## Current implementation plan
 
+### First migration checkpoint
+
+`a5acc9b` adds `python -m benchmarks.torch_architectures` and `--reductions
+[--jit]`. See [architecture measurements](https://github.com/mylonasc/tf_gnns/issues/18#issuecomment-7864636879)
+and [primitive comparison](https://github.com/mylonasc/tf_gnns/issues/19#issuecomment-7864634350).
+Large CUDA eager segment/scatter/indexed medians were 129/121/19 µs. Keep
+indexed primitives. Shared GCN logic now owns normalization, self-loops,
+projection, residuals and topology reuse. Weighted outputs and gradients
+matched an archived `477ce2d` for a single convolution, projected residual
+stack and GCNv2 at 64/97 nodes. Initial large CUDA residual inference fell
+from 734 to 295 µs and GCNv2 from 1467 to 345 µs. The broader matrix below
+remains open for cross-device, precision, representation and lifecycle checks.
+
 Use `477ce2d` as the optimized reference. First close the coverage gaps in
 [#18](https://github.com/mylonasc/tf_gnns/issues/18), then use those measurements
 to restore one implementation per GNN architecture in
