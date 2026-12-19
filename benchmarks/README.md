@@ -13,6 +13,7 @@ python -m benchmarks.torch_mpnn independent --steps 8
 python -m benchmarks.torch_mpnn global --steps 8
 python -m benchmarks.torch_globals --steps 10
 python -m benchmarks.torch_dynamic --check-grad
+python -m benchmarks.torch_stateful --norm batch --rate 0.25
 python -m benchmarks.torch_molhiv dataset/ogbg_molhiv/raw --steps 40
 ```
 
@@ -69,6 +70,13 @@ The separate Keras `model.compile(jit_compile=True)` option controls trainer
 compilation. The layer defers to an active Torch compiler. To isolate layer
 compilation in `fit`, set the trainer option to `False`. In `torch_dynamic`,
 compare the `public-jit` row with eager `tf_gnns`; `prebuilt` is diagnostic.
+
+`torch_stateful` measures two-layer `SparseGCN` training with Adam. Select
+`--norm batch`, `--norm layer` or `--norm none` and set dropout with `--rate`.
+The first step is reported separately. Graph and break counts are cumulative
+within each execution mode. The default unseeded dropout uses Torch random
+masks, which can differ between eager and compiled runs. BatchNorm updates
+Keras moving statistics with population variance, including singleton batches.
 
 ### Global updates and dynamic shapes
 

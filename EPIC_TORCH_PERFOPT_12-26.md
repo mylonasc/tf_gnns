@@ -242,7 +242,28 @@ inference calls: BatchNorm 1015 → 194 µs, LayerNorm 789 → 185, neither 509 
 and skip inactive dropout. Public JIT inference matched individual Keras layers
 on CUDA at 64 and 97 nodes (one graph and zero breaks per norm). 41 focused
 Torch tests passed. Training with active dropout or BatchNorm retains Keras
-state updates and still needs graph-break investigation.
+state updates; see the training results below.
+
+### Active BatchNorm and dropout training (#17)
+
+Baseline `9ca8d2e`, `KERAS_BACKEND=torch python -m benchmarks.torch_stateful`
+on RTX 4090 and one CPU thread. Default two 32-wide layers, 25% dropout,
+4 edges/node and Adam. Reuse the topology and apply native unseeded dropout
+between layers. Use Keras population moments and variable assignments for
+running statistics; frozen BatchNorm always uses stored moments.
+
+| Device / nodes | Eager before → after (ms) | JIT before → after (ms) |
+| --- | ---: | ---: |
+| CUDA / 64 | 2.59 → 1.35 | 4.16 → 0.88 |
+| CUDA / 2048 | 2.62 → 1.23 | 4.09 → 0.88 |
+| CPU / 64 | 1.97 → 0.89 | 3.37 → 0.75 |
+| CPU / 2048 | 3.63 → 2.46 | 6.20 → 2.33 |
+
+11 graphs / 37 breaks became 1 / 0 on both devices. First JIT step took
+2.44 s CUDA and 4.76 s CPU with local compiler caches. CUDA Inductor output,
+gradients and running stats checked against Keras with dropout off; with it
+on, checked finite gradients, stochastic training and deterministic inference.
+Residual stacks, seeded/structured masks and hooked layers retain fallbacks.
 
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.

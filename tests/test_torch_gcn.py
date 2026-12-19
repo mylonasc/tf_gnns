@@ -8,6 +8,57 @@ from tf_gnns.models.gcn import SparseGCN, SparseGCNConv
 pytestmark = pytest.mark.skipif(keras.backend.backend() != "torch", reason="Torch only")
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_stack_training_matches_keras_batchnorm_and_dropout(frozen):
+    import torch
+
+    fast, reference = [
+        SparseGCN([8, 4], batchnorm=True, dropout_rate=0.25) for _ in range(2)
+    ]
+
+    def graph(n):
+        return dict(
+            nodes=torch.randn(n, 4, requires_grad=True),
+            senders=torch.arange(n),
+            receivers=torch.arange(n).roll(1),
+        )
+
+    for model in (fast, reference):
+        model(graph(7), training=False)
+        for layer in model.convs:
+            layer.bn.trainable = not frozen
+    reference.set_weights(fast.get_weights())
+    for n in (13, 5, 1):
+        data = graph(n)
+        torch.manual_seed(n)
+        actual = fast(data, training=True)["nodes"]
+        torch.manual_seed(n)
+        hidden = reference.convs[0](data, training=True)
+        hidden["nodes"] = reference.dropout(hidden["nodes"], training=True)
+        expected = reference.convs[1](hidden, training=True)["nodes"]
+        torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-4)
+        upstream = torch.randn_like(actual)
+
+        def grads(output, model):
+            return torch.autograd.grad(
+                output,
+                [data["nodes"], *(v.value for v in model.trainable_variables)],
+                upstream,
+            )
+
+        torch.testing.assert_close(
+            grads(actual, fast), grads(expected, reference), atol=2e-4, rtol=2e-4
+        )
+        for a, b in zip(fast.convs, reference.convs):
+            torch.testing.assert_close(a.bn.moving_mean.value, b.bn.moving_mean.value)
+            torch.testing.assert_close(
+                a.bn.moving_variance.value, b.bn.moving_variance.value
+            )
+    torch.testing.assert_close(
+        fast(data, training=False)["nodes"], reference(data, training=False)["nodes"]
+    )
+
+
 @pytest.mark.parametrize("norm", ["batch", "layer", "none"])
 def test_stack_inference_with_dropout_and_normalization(norm):
     import torch

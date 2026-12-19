@@ -82,12 +82,35 @@ def _has_hooks(layer):
     )
 
 
+def _batch_norm(bn, x, training):
+    mean, variance = bn.moving_mean.value, bn.moving_variance.value
+    if training and bn.trainable:
+        # Keras updates both moving statistics with population moments. Native
+        # training batch_norm uses an unbiased variance for the running buffer.
+        batch_mean = x.mean(dim=0)
+        batch_var = x.square().mean(dim=0) - batch_mean.square()
+        with torch.no_grad():
+            bn.moving_mean.assign(mean * bn.momentum + batch_mean * (1 - bn.momentum))
+            bn.moving_variance.assign(
+                variance * bn.momentum + batch_var * (1 - bn.momentum)
+            )
+        scale = torch.rsqrt(batch_var + bn.epsilon) * bn.gamma.value
+        return (x - batch_mean) * scale + bn.beta.value
+    return torch.nn.functional.batch_norm(
+        x, mean, variance, bn.gamma.value, bn.beta.value, training=False, eps=bn.epsilon
+    )
+
+
 def project_stack(stack, graph, training=False):
     """Reuse topology within one plain stack call, never across input graphs."""
     if stack.residual or _has_hooks(stack.dropout):
         return None
-    # Leave running-stat updates and random masks to the Keras layers.
-    if training and (stack.dropout.rate or stack.batchnorm):
+    # Keras uses native Torch dropout for its unseeded, unstructured masks.
+    if (
+        training
+        and stack.dropout.rate
+        and (stack.dropout.seed is not None or stack.dropout.noise_shape is not None)
+    ):
         return None
     first = stack.convs[0]
     for layer in stack.convs:
@@ -108,19 +131,10 @@ def project_stack(stack, graph, training=False):
     if topology is None:
         return None
     x = graph["nodes"]
-    for layer in stack.convs:
+    for i, layer in enumerate(stack.convs):
         x = _project(layer, x, topology)
         if layer.bn is not None:
-            bn = layer.bn
-            x = torch.nn.functional.batch_norm(
-                x,
-                bn.moving_mean.value,
-                bn.moving_variance.value,
-                bn.gamma.value,
-                bn.beta.value,
-                training=False,
-                eps=bn.epsilon,
-            )
+            x = _batch_norm(layer.bn, x, training)
         if layer.ln is not None:
             ln = layer.ln
             x = torch.nn.functional.layer_norm(
@@ -128,4 +142,6 @@ def project_stack(stack, graph, training=False):
             )
         if layer.activation is keras.activations.relu:
             x = torch.relu(x)
+        if training and stack.dropout.rate and i < len(stack.convs) - 1:
+            x = torch.nn.functional.dropout(x, p=stack.dropout.rate, training=True)
     return {**graph, "nodes": x}
