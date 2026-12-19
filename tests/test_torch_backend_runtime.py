@@ -186,3 +186,69 @@ def test_torch_backend_eval_tensor_dict_matches_graph_tuple_eval():
     np.testing.assert_allclose(
         _to_numpy(out_td["global_attr"]), _to_numpy(out_gt.global_attr), atol=1e-6, rtol=1e-6
     )
+
+
+def test_factory_mlp_preserves_activity_regularizer():
+    import torch
+
+    from tf_gnns.graphnet_utils import _apply_update
+
+    gn = GraphNet(
+        **make_mlp_graphnet_functions(
+            8,
+            node_input_size=2,
+            node_output_size=2,
+            edge_input_size=2,
+            edge_output_size=2,
+        )
+    )
+    dense0 = next(
+        layer for layer in gn.node_function.layers if type(layer) is keras.layers.Dense
+    )
+    dense0.activity_regularizer = keras.regularizers.L2(0.1)
+    device = dense0.kernel.value.device
+    dense0._losses.clear()
+    _apply_update(
+        gn.node_function,
+        {
+            "node_state": torch.randn(4, 2, device=device),
+            "edge_state_agg": torch.randn(4, 2, device=device),
+        },
+    )
+    assert len(gn.node_function.losses) == 1
+
+
+def test_factory_dict_omits_default_edge_to_global_key():
+    from tf_gnns.graphnet_utils import make_full_graphnet_functions
+
+    default_fns = make_full_graphnet_functions(8, 2, aggregation_function="mean")
+    assert "edge_to_global_aggregation_function" not in default_fns
+
+    override_fns = make_full_graphnet_functions(
+        8, 2, aggregation_function="mean", edge_to_global_aggr_fn="sum"
+    )
+    assert override_fns["edge_to_global_aggregation_function"] is not None
+
+
+def test_cpu_model_graph_tuple_on_cuda_host():
+    import torch
+
+    from tf_gnns.graphnet_utils import make_full_graphnet_functions
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    gn = GraphNet(**make_full_graphnet_functions(8, 2, aggregation_function="mean"))
+    for fn in (gn.edge_function, gn.node_function, gn.global_function):
+        fn.to("cpu")
+    gt = GraphTuple(
+        nodes=torch.randn(4, 2, device="cpu"),
+        edges=torch.randn(4, 2, device="cpu"),
+        senders=torch.tensor([0, 1, 2, 3], device="cpu"),
+        receivers=torch.tensor([1, 2, 3, 0], device="cpu"),
+        n_nodes=[2, 2],
+        n_edges=[2, 2],
+        global_attr=torch.randn(2, 2, device="cpu"),
+    )
+    out = gn.graph_tuple_eval(gt)
+    assert out.nodes.device.type == "cpu"
+    assert out.global_attr.device.type == "cpu"

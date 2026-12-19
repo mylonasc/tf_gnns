@@ -80,3 +80,25 @@ def test_gather_negative_repeated_indices_and_noncontiguous_features():
         torch.autograd.grad(actual.sum(), x)[0].sum(1),
         x.new_tensor([4, 0, 0, 0, 0, 0, 0, 8]),
     )
+
+
+@pytest.mark.parametrize("parts", [2, 3, 4])
+def test_segment_composite_1d_values(parts):
+    import torch
+
+    ids = torch.tensor([0, 0, 2, 2, -1, 5], dtype=torch.int32)
+    x = torch.tensor([1.0, 3.0, -2.0, 4.0, 9.0, 10.0], requires_grad=True)
+    actual = ops.segment_composite(x, ids, 4, parts)
+    reducers = (
+        ops.segment_mean,
+        ops.segment_max_or_zero,
+        ops.segment_min_or_zero,
+        ops.segment_sum,
+    )
+    expected = torch.cat([fn(x, ids, 4) for fn in reducers[:parts]], dim=-1)
+    torch.testing.assert_close(actual, expected)
+    grad = torch.randn_like(expected)
+    torch.testing.assert_close(
+        torch.autograd.grad(actual, x, grad)[0],
+        torch.autograd.grad(expected, x, grad)[0],
+    )
