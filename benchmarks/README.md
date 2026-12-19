@@ -8,6 +8,9 @@ After installing the `bench` group, run from the repository root:
 export KERAS_BACKEND=torch
 python -m benchmarks.torch_components --steps 20
 python -m benchmarks.torch_graphnet --steps 10
+python -m benchmarks.torch_mpnn recurrent --steps 8
+python -m benchmarks.torch_mpnn independent --steps 8
+python -m benchmarks.torch_mpnn global --steps 8
 python -m benchmarks.torch_globals --steps 10
 python -m benchmarks.torch_dynamic --check-grad
 python -m benchmarks.torch_molhiv dataset/ogbg_molhiv/raw --steps 40
@@ -28,6 +31,21 @@ fixed batches, with CUDA synchronization at window boundaries. These measure
 steady-state model cost. The older multi-framework runners below include
 PyG batch construction in the timed step and the MPNN runner compares
 different architectures (NNConv and GraphNet).
+
+### General message-passing training
+
+`torch_mpnn` compares eager and compiled Keras calls with the same weights on
+three uneven graphs. It covers shared mean, independent sum and independent
+global four-way aggregation. Checks include node-only, edge-only and joint
+objectives, isolated nodes, non-contiguous features and an edgeless batch.
+The timed workload trains all outputs with Adam. First forward/backward times
+include any shape specialization, including the transition to zero edges.
+For partial objectives, unused parameters must have absent gradients: a zero
+gradient would let Adam update them from momentum.
+For the global CUDA stress case the sum channel amplifies reduction-order
+roundoff. Check both maximum and L2 gradient error per parameter tensor against
+`2e-4 + 5e-5 * reference_norm` (using the corresponding norm). Forward checks
+and other gradients use elementwise absolute and relative tolerances of `2e-4`.
 
 ### Torch compilation through the Keras layer API
 

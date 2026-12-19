@@ -226,6 +226,13 @@ output/gradient parity in both benchmark scripts passed.
 - CUDA four-way global reductions produce gradients as large as 91k. Repeated
   eager runs alone failed pointwise 2e-4 tolerance on 9–55 entries. Relative
   gradient L2 discrepancy was 0.7–1.5e-6 eager/eager and 0.3–1.8e-6 eager/JIT.
+- `KERAS_BACKEND=torch python -m benchmarks.torch_mpnn CASE --steps 8` on
+  RTX 4090 checks strict unused-gradient parity and bounds CUDA composite
+  rounding by max and L2 errors per weight tensor. At 2048 nodes eager/JIT
+  Adam times (ms) were recurrent 3.36/2.72, independent 3.25/3.19 (within
+  noise), global 7.38/6.07. First compiled passes took 1.2–3.0 s with caches
+  present, and an edgeless input triggered specialization. 140 Torch tests
+  passed on the MPNN revision; 27 targeted TensorFlow tests passed.
 
 Record each result with workload, baseline and parity check, latency/spread,
 profiler evidence, interpretation, and issue link. Mark unmeasured cases as such.
