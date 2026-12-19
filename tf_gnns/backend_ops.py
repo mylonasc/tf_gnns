@@ -29,6 +29,23 @@ def on_model_device(value, device):
     )
 
 
+def to_model_device(value, device):
+    """Convert a graph field to a backend tensor on the model's Torch device."""
+    if value is None or on_model_device(value, device):
+        return value
+    if device is not None and isinstance(value, torch.Tensor):
+        return value if value.is_meta else value.to(device)
+    tensor = convert_to_tensor(value)
+    if (
+        device is not None
+        and isinstance(tensor, torch.Tensor)
+        and not tensor.is_meta
+        and tensor.device != device
+    ):
+        return tensor.to(device)
+    return tensor
+
+
 def _torch_rows(values, indices):
     return (
         torch is not None
@@ -89,6 +106,8 @@ def _torch_segment(values, indices, num_groups, reduction, zero_empty=False, par
                     columns.append(extreme.masked_fill(missing, 0))
                 if parts == 4:
                     columns.append(result.to(values.dtype))
+                if values.ndim == 1:
+                    return torch.cat([c[1:-1] for c in columns], dim=-1)
                 return torch.cat(columns, dim=-1)[1:-1]
             result = result / counts.clamp_min_(1)
         result = result.to(values.dtype)

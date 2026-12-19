@@ -44,12 +44,17 @@ def dense_call(model):
                 return None
         x = tensors[0] if len(tensors) == 1 else backend_ops.concat(tensors, axis=1)
         for layer in dense:
-            if getattr(layer, "quantization_mode", None) is not None or getattr(
-                layer, "lora_enabled", False
+            if (
+                getattr(layer, "activity_regularizer", None) is not None
+                or getattr(layer, "quantization_mode", None) is not None
+                or getattr(layer, "lora_enabled", False)
             ):
                 return None
             weight = prim.kernel_variable(layer).value
             if not prim.compatible(x, weight):
+                return None
+            bias = layer.bias
+            if bias is not None and not prim.compatible(x, bias.value):
                 return None
             if layer.activation not in (
                 keras.activations.linear,
@@ -58,7 +63,7 @@ def dense_call(model):
             ):
                 return None
             x = prim.activation(
-                layer.activation, prim.linear_values(x, weight, layer.bias)
+                layer.activation, prim.linear_values(x, weight, bias)
             )
         if norm is not None:
             x = prim.normalize(norm, x, training=False)

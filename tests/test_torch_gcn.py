@@ -182,3 +182,131 @@ def test_gcn_gradients_and_diagonal(monkeypatch, normalize, loops, weighted):
         torch.autograd.grad(actual, inputs, grad),
         torch.autograd.grad(expected, inputs, grad),
     )
+
+
+@pytest.mark.parametrize("policy", ["mixed_float16", "mixed_bfloat16"])
+def test_local_mixed_precision_policy_on_stacks(policy):
+    import torch
+
+    from tf_gnns.models.gcn import GCNv2
+
+    expected_dtype = getattr(torch, policy.removeprefix("mixed_"))
+    g = dict(
+        nodes=torch.randn(6, 3),
+        senders=torch.arange(6),
+        receivers=torch.arange(6).roll(1),
+    )
+    for layer in (
+        SparseGCN(
+            [8, 4],
+            batchnorm=False,
+            residual=True,
+            residual_projection=True,
+            dtype=policy,
+        ),
+        GCNv2(8, 4, num_layers=2, batchnorm=False, dtype=policy),
+    ):
+        first = layer(g, training=True)["nodes"]
+        second = layer(g, training=True)["nodes"]
+        assert first.dtype == expected_dtype
+        assert second.dtype == expected_dtype
+        assert torch.isfinite(second).all()
+
+
+def test_primitives_dense_and_normalize_guards():
+    import torch
+
+    from tf_gnns import _primitives as prim
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    dense_3d = keras.layers.Dense(4, use_bias=True)
+    x3 = torch.randn(2, 5, 3, device=device)
+    dense_3d(x3)
+    torch.testing.assert_close(prim.dense(dense_3d, x3), dense_3d(x3))
+
+    dense_reg = keras.layers.Dense(4, activity_regularizer=keras.regularizers.L2(0.1))
+    x2 = torch.randn(5, 3, device=device)
+    dense_reg(x2)
+    dense_reg._losses.clear()
+    prim.dense(dense_reg, x2)
+    assert len(dense_reg.losses) == 1
+
+    for center, scale in ((False, True), (True, False), (False, False)):
+        bn_fast = keras.layers.BatchNormalization(center=center, scale=scale)
+        bn_ref = keras.layers.BatchNormalization(center=center, scale=scale)
+        x = torch.randn(12, 4, device=device)
+        bn_fast(x, training=False)
+        bn_ref(x, training=False)
+        bn_ref.set_weights(bn_fast.get_weights())
+        for training in (True, False):
+            torch.testing.assert_close(
+                prim.normalize(bn_fast, x, training=training),
+                bn_ref(x, training=training),
+                atol=1e-5,
+                rtol=1e-5,
+            )
+
+    bn_3d = keras.layers.BatchNormalization()
+    x3_bn = torch.randn(4, 5, 3, device=device)
+    bn_3d(x3_bn, training=False)
+    torch.testing.assert_close(
+        prim.normalize(bn_3d, x3_bn, training=False),
+        bn_3d(x3_bn, training=False),
+        atol=1e-5,
+        rtol=1e-5,
+    )
+
+    # Large-mean, small-variance input must not yield negative variance / NaN.
+    bn_stable = keras.layers.BatchNormalization(momentum=0.9, epsilon=1e-5)
+    x_shifted = 1e5 + torch.randn(32, 4, device=device, dtype=torch.float32)
+    bn_stable(x_shifted, training=False)
+    y_stable = prim.normalize(bn_stable, x_shifted, training=True)
+    assert torch.isfinite(y_stable).all()
+    assert (bn_stable.moving_variance.value > 0).all()
+
+    for kwargs in (
+        dict(center=False),
+        dict(scale=False),
+        dict(center=False, scale=False),
+    ):
+        ln = keras.layers.LayerNormalization(**kwargs)
+        x = torch.randn(8, 4, device=device)
+        ln(x)
+        torch.testing.assert_close(
+            prim.normalize(ln, x, training=False), ln(x), atol=1e-5, rtol=1e-5
+        )
+
+
+def test_gcn_device_alignment_on_cuda():
+    import torch
+
+    from tf_gnns.models.gcn import GCNv2
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    cpu_graph = dict(
+        nodes=torch.randn(6, 4),
+        senders=torch.arange(6),
+        receivers=torch.arange(6).roll(1),
+    )
+    for layer in (
+        SparseGCNConv(4, batchnorm=False),
+        SparseGCN([4, 4], batchnorm=False, residual=True),
+        GCNv2(4, 3, num_layers=2, batchnorm=False, residual=True),
+    ):
+        out = layer(cpu_graph)["nodes"]
+        assert out.device.type == "cuda"
+        assert torch.isfinite(out).all()
+
+    stack = SparseGCN([4, 4], batchnorm=False)
+    cuda_graph = {k: v.cuda() for k, v in cpu_graph.items()}
+    stack(cuda_graph)
+    mixed_graph = dict(
+        nodes=cuda_graph["nodes"],
+        senders=cpu_graph["senders"],
+        receivers=cpu_graph["receivers"],
+    )
+    out_mixed = stack(mixed_graph)["nodes"]
+    assert out_mixed.device.type == "cuda"
+    torch.testing.assert_close(out_mixed, stack(cuda_graph)["nodes"])

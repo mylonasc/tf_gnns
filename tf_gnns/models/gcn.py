@@ -20,15 +20,16 @@ from ._compile import compile_graph_call
 
 def _prepare_graph(layer, graph, nodes):
     """Prepare topology once per forward. An added diagonal is implicit."""
-    src = prim.tensor(graph["senders"], layer._index_dtype)
-    dst = prim.tensor(graph["receivers"], layer._index_dtype)
+    device = prim.variable_device(layer.kernel)
+    src = prim.tensor(graph["senders"], layer._index_dtype, device=device)
+    dst = prim.tensor(graph["receivers"], layer._index_dtype, device=device)
     # Both degree counting and message sums can saturate at hubs in low
     # precision. Cast before gathering so repeated-source gradients also sum
     # in float32. Respect the original compute policy at the projection.
     acc_dtype = prim.accumulator_dtype(layer._feature_dtype)
     weights = graph.get("edge_weights")
     if weights is not None:
-        weights = prim.vector(weights, acc_dtype)
+        weights = prim.vector(weights, acc_dtype, device=device)
     n = backend_ops.first_dim(nodes)
     diagonal = None
     if layer.normalize:
@@ -74,7 +75,14 @@ def _convolve(layer, nodes, topology, training):
 def _shared_topology(convs, graph):
     """Use child Keras calls for build, hooks and non-uniform policies."""
     first = convs[0]
-    if not prim.can_inline(graph["nodes"], first._feature_dtype):
+    if not first.built:
+        return None
+    device = prim.variable_device(first.kernel)
+    nodes = graph["nodes"]
+    if not (
+        prim.can_inline(nodes, first._feature_dtype)
+        and (device is None or nodes.device == device)
+    ):
         return None
     for conv in convs:
         if (
@@ -84,9 +92,10 @@ def _shared_topology(convs, graph):
             or conv.add_self_loops != first.add_self_loops
             or conv._feature_dtype != first._feature_dtype
             or conv._index_dtype != first._index_dtype
+            or prim.variable_device(conv.kernel) != device
         ):
             return None
-    return _prepare_graph(first, graph, graph["nodes"])
+    return _prepare_graph(first, graph, nodes)
 
 
 class SparseGCNConv(keras.layers.Layer):
@@ -200,7 +209,9 @@ class SparseGCNConv(keras.layers.Layer):
 
     @compile_graph_call
     def call(self, d, training=False):
-        nodes = prim.tensor(d["nodes"], self._feature_dtype)
+        nodes = prim.tensor(
+            d["nodes"], self._feature_dtype, device=prim.variable_device(self.kernel)
+        )
         topology = _prepare_graph(self, d, nodes)
         out = d.copy()
         out["nodes"] = _convolve(self, nodes, topology, training)
@@ -317,7 +328,8 @@ class SparseGCN(keras.layers.Layer):
         if not hidden_units:
             raise ValueError("hidden_units must contain at least one layer width")
 
-        self.dropout = keras.layers.Dropout(dropout_rate)
+        child_dtype = feature_dtype if feature_dtype is not None else self.dtype_policy
+        self.dropout = keras.layers.Dropout(dropout_rate, dtype=child_dtype)
         self.jit_compile = bool(jit_compile)
         self.feature_dtype = feature_dtype
         self.index_dtype = index_dtype
@@ -345,6 +357,7 @@ class SparseGCN(keras.layers.Layer):
                     layernorm=self.layernorm,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
+                    dtype=self.dtype_policy,
                     name=f"sparse_gcn_conv_{i}",
                 )
             )
@@ -353,7 +366,7 @@ class SparseGCN(keras.layers.Layer):
                     keras.layers.Dense(
                         width,
                         use_bias=False,
-                        dtype=feature_dtype,
+                        dtype=child_dtype,
                         name=f"sparse_gcn_residual_proj_{i}",
                     )
                 )
@@ -390,6 +403,7 @@ class SparseGCN(keras.layers.Layer):
                     else:
                         skip = None
                 if skip is not None:
+                    skip = prim.match_device(skip, out["nodes"])
                     out = out.copy()
                     out["nodes"] = out["nodes"] + skip
             if i < len(self.convs) - 1:
@@ -505,8 +519,9 @@ class GCNv2(keras.layers.Layer):
         self.residual = bool(residual)
         self.residual_projection = bool(residual_projection)
         self.use_bias = use_bias
-        self.input_dropout = keras.layers.Dropout(input_dropout_rate)
-        self.dropout = keras.layers.Dropout(dropout_rate)
+        child_dtype = feature_dtype if feature_dtype is not None else self.dtype_policy
+        self.input_dropout = keras.layers.Dropout(input_dropout_rate, dtype=child_dtype)
+        self.dropout = keras.layers.Dropout(dropout_rate, dtype=child_dtype)
 
         self.convs = []
         self.residual_projections = []
@@ -522,6 +537,7 @@ class GCNv2(keras.layers.Layer):
                     layernorm=layernorm,
                     feature_dtype=feature_dtype,
                     index_dtype=index_dtype,
+                    dtype=self.dtype_policy,
                     name=f"gcnv2_conv_{i}",
                     use_bias=self.use_bias,
                 )
@@ -531,7 +547,7 @@ class GCNv2(keras.layers.Layer):
                     keras.layers.Dense(
                         self.hidden_units,
                         use_bias=True,
-                        dtype=feature_dtype,
+                        dtype=child_dtype,
                         name=f"gcnv2_residual_proj_{i}",
                     )
                 )
@@ -540,7 +556,7 @@ class GCNv2(keras.layers.Layer):
         self.head = keras.layers.Dense(
             self.output_units,
             activation=None,
-            dtype=feature_dtype,
+            dtype=child_dtype,
             name="gcnv2_head",
         )
 
@@ -566,6 +582,7 @@ class GCNv2(keras.layers.Layer):
                     if prev_nodes.shape[-1] != out["nodes"].shape[-1]:
                         skip = None
                 if skip is not None:
+                    skip = prim.match_device(skip, out["nodes"])
                     out = out.copy()
                     out["nodes"] = out["nodes"] + skip
             out_nodes = prim.dropout(self.dropout, out["nodes"], training)

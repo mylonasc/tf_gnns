@@ -46,6 +46,16 @@ needs_tf_keras() {
   fi
 }
 
+needs_keras_pre_numpy2() {
+  local minor
+  minor=$(echo "$1" | cut -d. -f2)
+  if [ "$minor" -le 17 ]; then
+    echo "true"
+  else
+    echo "false"
+  fi
+}
+
 for tf_ver in "${TF_VERSIONS[@]}"; do
   echo "==== Testing TensorFlow ${tf_ver} ===="
   tfp_ver=$(tfp_for_tf "$tf_ver")
@@ -56,7 +66,12 @@ for tf_ver in "${TF_VERSIONS[@]}"; do
 
   uv pip install --python "$venv_dir/bin/python" -e . --no-deps
   uv pip install --python "$venv_dir/bin/python" pytest
-  uv pip install --python "$venv_dir/bin/python" "tensorflow==${tf_ver}.*" "tensorflow_probability==${tfp_ver}.*"
+  if [ "$(needs_keras_pre_numpy2 "$tf_ver")" = "true" ]; then
+    # TensorFlow <=2.17 pins NumPy 1.x; Keras >=3.15 uses NumPy 2.x copy=None in Variable.__array__.
+    uv pip install --python "$venv_dir/bin/python" "tensorflow==${tf_ver}.*" "tensorflow_probability==${tfp_ver}.*" "keras<3.15"
+  else
+    uv pip install --python "$venv_dir/bin/python" "tensorflow==${tf_ver}.*" "tensorflow_probability==${tfp_ver}.*"
+  fi
 
   if [ "$(needs_numpy_1x "$tf_ver")" = "true" ]; then
     uv pip install --python "$venv_dir/bin/python" "numpy<2"
