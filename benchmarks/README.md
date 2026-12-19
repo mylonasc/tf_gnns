@@ -39,6 +39,29 @@ steady-state model cost. The older multi-framework runners below include
 PyG batch construction in the timed step and the MPNN runner compares
 different architectures (NNConv and GraphNet).
 
+### Cross-framework compiled GPU training (OGBG-MOLHIV)
+
+Matched preloaded 64-graph (`N=1586, E=6830`) and 512-graph (`N=12858, E=55196`)
+training steps (forward + backward + Adam) on RTX 4090 (Keras 3.14.1, JAX 0.10.1,
+TensorFlow 2.21.0, PyTorch 2.12.0, PyG 2.8.1), using the same 2×64 vanilla GCN
+(`SparseGCN`) and 3-step recurrent residual encode-process-decode MPNN
+(`GraphNetMPNN_MLP`, width 32, real bond features) as `torch_molhiv.py` and
+`torch_molhiv_mpnn.py`:
+
+| Framework / Backend | Compilation mode | GCN (64) | GCN (512) | MPNN (64) | MPNN (512) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `tf_gnns` (JAX) | `jax.jit` (whole-step XLA GPU) | **62.6 µs** | **106.9 µs** | **0.54 ms** | 1.03 ms |
+| `tf_gnns` (TensorFlow) | `@tf.function(jit_compile=True)` (whole-step XLA GPU) | 133.4 µs | 108.2 µs | 0.73 ms | **0.97 ms** |
+| `tf_gnns` (PyTorch) | `torch.compile(mode="reduce-overhead")` (full-step CUDA graphs) | 876 µs | 802 µs | 1.20 ms | 1.24 ms |
+| `tf_gnns` (PyTorch) | Eager (GCN) / public layer `jit_compile=True` (MPNN) | 819 µs | 839 µs | 2.60 ms | 2.80 ms |
+| PyG / Torch+PyG ref | PyG eager (GCN) / `torch.compile` model-only (MPNN) | 941 µs | 957 µs | 2.29 ms | 2.93 ms |
+
+Whole-step XLA GPU compilation (`jax.jit` on JAX or `@tf.function(jit_compile=True)`
+on TensorFlow) is the fastest way to train GraphNets/MPNNs and GCNs overall,
+fusing message passing, MLPs, and Adam into a single compiled GPU execution.
+Within PyTorch, full-step `torch.compile(mode="reduce-overhead")` (CUDA graphs)
+cuts `tf_gnns` MPNN training to 1.20–1.24 ms/step.
+
 ### Performance measurement matrix
 
 Environment for the recorded results below: RTX 4090 and Intel Core
