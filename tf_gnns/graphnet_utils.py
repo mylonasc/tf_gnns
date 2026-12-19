@@ -1515,16 +1515,18 @@ def make_mlp_graphnet_functions(
     else:
         global_mlp = None
 
-    return {
+    result = {
         "edge_function": edge_mlp,
         "node_function": node_mlp,
         "global_function": global_mlp,
         "edge_aggregation_function": agg_fcn,
         "node_to_global_aggregation_function": node_to_global_agg,
-        "edge_to_global_aggregation_function": edge_to_global_agg,
         "graph_independent": graph_indep,
         "use_global_input": use_global_input,
     }  # Can be passed directly  to the GraphNet construction with **kwargs
+    if edge_to_global_agg is not None:
+        result["edge_to_global_aggregation_function"] = edge_to_global_agg
+    return result
 
 
 def make_graph_to_graph_and_global_functions(
